@@ -181,6 +181,15 @@ same context.
   records `playwrightGuard` (`PLAYWRIGHT_MCP_GUARD_REVISION`) in its intent; bump it
   when the proxy changes. No Code homes have no Playwright server. Run
   `node --test tests/playwright_wait_guard.test.js`.
+- A Vibe conversation's Playwright server gets `--files-dir <the temporary folder of
+  the conversation>` before the `--` of the guard (`vibePlaywrightFilesDir`, the
+  folder `agentTempDir` gives its turns). Playwright MCP resolves a relative
+  `filename` against the working directory, and a screenshot landed at the root of
+  the Studio plugin folder: the guard saves the relative name of a capture
+  (`browser_take_screenshot`, `browser_pdf_save`) in that folder, creating its
+  subfolders, and leaves an absolute name, a name already in it, one that would leave
+  it, and the other tools alone. The Vibe instructions say so. Codex and the provider
+  runtime have no folder argument.
 - Each conversation has a temporary folder for the agent's payloads, scripts and
   notes: `<cwd>/.agent-tmp/<conversation>` (`<session folder>/.agent-tmp` for a
   No Code Vibe session, inside what its sandbox writes). The start of each

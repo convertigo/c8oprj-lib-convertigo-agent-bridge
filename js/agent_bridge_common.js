@@ -5646,7 +5646,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       isFlow ? "- Import generated or supplied images with `frontend-svelte-asset-import`, use its returned `resources/...` URL unchanged, and never copy assets with shell commands or into generated static folders." : "",
       isFlow ? "" : "- If `mobile-builder-open(stateOnly=true)` returns `status:\"stopped\"`, immediately call it once with `stateOnly=false, wait=false`; do not spend a timeout polling an inactive builder.",
       agentBrowser ? STUDIO_AGENT_BROWSER_PAGE_RULE : "- Studio JxBrowser exposes one existing visible page over CDP, not a normal multi-tab browser. Reuse it and do not create, open, close, select, or navigate tabs/pages.",
-      "- Playwright MCP files live in `.playwright-mcp/` under your working directory: pass `filename:\".playwright-mcp/<name>.png\"` to `browser_take_screenshot` (a bare file name lands in the working directory itself); to reload the viewer, call `browser_navigate` with its URL, never `location.reload()` inside `browser_evaluate` (the navigation destroys the evaluation context); and a file the viewer downloads (an export) is saved without any dialog in `.playwright-mcp/downloads/`, where you can read it. Playwright does not manage the downloads of the attached Studio browser, so `page.waitForEvent('download')` never fires there: click, then wait for the file to appear in `.playwright-mcp/downloads/` (poll its listing with a bounded wait, newest file first) and read it. Playwright MCP only reads files inside your working directory: a file to upload with `browser_file_upload` goes in the temporary folder of this conversation.",
+      (isVibe && vibePlaywrightFilesDir(options).length
+        ? "- Playwright MCP files live in `.playwright-mcp/` under your working directory, but a capture (`browser_take_screenshot`, `browser_pdf_save`) named with a relative `filename` is saved in the temporary folder of this conversation: read it at the path the tool answers"
+        : "- Playwright MCP files live in `.playwright-mcp/` under your working directory: pass `filename:\".playwright-mcp/<name>.png\"` to `browser_take_screenshot` (a bare file name lands in the working directory itself)") + "; to reload the viewer, call `browser_navigate` with its URL, never `location.reload()` inside `browser_evaluate` (the navigation destroys the evaluation context); and a file the viewer downloads (an export) is saved without any dialog in `.playwright-mcp/downloads/`, where you can read it. Playwright does not manage the downloads of the attached Studio browser, so `page.waitForEvent('download')` never fires there: click, then wait for the file to appear in `.playwright-mcp/downloads/` (poll its listing with a bounded wait, newest file first) and read it. Playwright MCP only reads files inside your working directory: a file to upload with `browser_file_upload` goes in the temporary folder of this conversation.",
       AGENT_TEMP_DIR_RULE,
       "- For viewer automation, use the Playwright MCP tools exposed by the managed Codex configuration. Do not run ad hoc shell scripts with `require('playwright')`, and do not launch a separate browser unless explicitly needed.",
       agentBrowser ? STUDIO_AGENT_BROWSER_READY_RULE : (isFlow ? "- Use Playwright only after the capability pack reports that the dev viewer is ready and the managed browser target shows that viewer." : "- Use Playwright only after `mobile-builder-open` reports both `browserDebugPortMatched:true` and `browserControlReady:true`."),
@@ -6400,7 +6402,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // runtime, for a .cmd/.bat command on Windows (Node spawns those only through a shell), or with the global symbol
   // agentbridge.playwright.guard=false, the server starts as before. Bump the revision when the proxy changes what it
   // does: a Vibe home records it in its config intent and is written again once.
-  var PLAYWRIGHT_MCP_GUARD_REVISION = "wait-for-seconds-v1";
+  var PLAYWRIGHT_MCP_GUARD_REVISION = "capture-folder-v2";
   var PLAYWRIGHT_MCP_GUARD_SCRIPT = "playwright-mcp-guard.cjs";
 
   function playwrightMcpGuardEnabled(options) {
@@ -6457,7 +6459,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // {command, args} of a Playwright MCP server, started through the guard when it can be ({..., guarded: true}).
-  function playwrightMcpGuardedLaunch(options, launch) {
+  // `filesDir`: the folder where the guard saves the captures named with a relative file name (--files-dir), none to
+  // leave their names alone.
+  function playwrightMcpGuardedLaunch(options, launch, filesDir) {
     if (!launch || !trim(launch.command).length || !playwrightMcpGuardEnabled(options)) {
       return launch;
     }
@@ -6470,7 +6474,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (!node.length) {
       return launch;
     }
-    return { command: node, args: [script, "--", command].concat(launch.args || []), guarded: true };
+    var folder = trim(filesDir);
+    return { command: node, args: [script].concat(folder.length ? ["--files-dir", folder] : []).concat(["--", command]).concat(launch.args || []),
+      guarded: true };
   }
 
   // Playwright MCP runs this module on each page it drives (--init-page). Attached over CDP,
@@ -11309,16 +11315,31 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     // node binary instead of relying on its shebang.
     // Each launch goes through the Playwright MCP guard (playwrightMcpGuardedLaunch): browser_wait_for in seconds.
     var direct = playwrightMcpDirectLaunch(options, installDir);
+    var captures = vibePlaywrightFilesDir(options);
     if (direct !== null) {
-      return playwrightMcpGuardedLaunch(options, direct);
+      return playwrightMcpGuardedLaunch(options, direct, captures);
     }
     var npx = codexPlaywrightMcpCommand(options, installDir);
     var args = ["--prefix", codexNpmPrefix(installDir), codexPlaywrightMcpBinaryName(options), "--cdp-endpoint", resolvePlaywrightMcpCdpEndpoint(options), "--shared-browser-context"].concat(playwrightViewerInitArgs(installDir));
     var node = detectNodeRuntime(options);
     if (node.found && /\.js$/i.test(npx)) {
-      return playwrightMcpGuardedLaunch(options, { command: node.path, args: [npx].concat(args) });
+      return playwrightMcpGuardedLaunch(options, { command: node.path, args: [npx].concat(args) }, captures);
     }
-    return playwrightMcpGuardedLaunch(options, { command: npx, args: args });
+    return playwrightMcpGuardedLaunch(options, { command: npx, args: args }, captures);
+  }
+
+  // The temporary folder of the conversation (agentTempDir, as the Vibe start computes it), where the Playwright guard
+  // saves a capture named with a relative file name: Playwright MCP resolves it against the working directory, and a
+  // screenshot landed at the root of the Studio plugin folder (Tigo test of 30/11). "" without a conversation, and for
+  // a No Code session, whose folder is its own.
+  function vibePlaywrightFilesDir(options) {
+    options = options || {};
+    var conversation = trim(options.conversationId);
+    if (!conversation.length || normalizeSkillProfile(options) === "nocode") {
+      return "";
+    }
+    var workspaceRoot = resolveWorkspaceRoot(options);
+    return agentTempDir(normalizeDirectory(options.cwd, workspaceRoot, workspaceRoot), conversation, false);
   }
 
   function ensureVibePlaywrightRuntime(options, installDir) {
