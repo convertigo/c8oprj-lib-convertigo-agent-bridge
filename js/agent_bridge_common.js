@@ -4392,14 +4392,22 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var FLOW_CLI_CONFIG_FILE = "c8o.json";
   var FLOW_CLI_HEADING = "## Convertigo Flow by the c8o command";
 
-  // cli/c8o.mjs of the loaded lib_flow_mcp, or null.
+  // The first c8o that reads the token of its process (CONVERTIGO_MCP_TOKEN): an older one reads a token file only, and
+  // would answer 401 in a home the Bridge prepares.
+  var FLOW_CLI_MINIMUM_VERSION = "0.7.0";
+
+  // cli/c8o.mjs of the loaded lib_flow_mcp, or null when it is missing or older than FLOW_CLI_MINIMUM_VERSION.
   function flowCliScript() {
     var projectDir = projectDirectoryByName("lib_flow_mcp");
     if (projectDir === null) {
       return null;
     }
     var script = new File(new File(projectDir, "cli"), "c8o.mjs");
-    return script.isFile() ? script : null;
+    if (!script.isFile()) {
+      return null;
+    }
+    var version = /^const VERSION = "([0-9][0-9.]*)"/m.exec(String(readTextFile(script)).substring(0, 4096));
+    return version !== null && versionAtLeast(version[1], FLOW_CLI_MINIMUM_VERSION) ? script : null;
   }
 
   // The Node that runs c8o: the agents' Node (nodeRuntimeSearchPath), then the PATH of the engine; "" without one.

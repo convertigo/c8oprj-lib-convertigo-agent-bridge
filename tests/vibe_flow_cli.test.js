@@ -65,10 +65,12 @@ class DiskFile {
 DiskFile.pathSeparator = ":";
 DiskFile.separator = "/";
 
+// The functions withCli replaces, as the Bridge defines them.
+const saved = { File, flowCliScript, flowCliNode, readTextFile, writeTextFile, writeManagedTextFile, ensureDirectory,
+  deleteDirectoryTree, flowSkillSourceFile };
+
 // The Flow CLI of a lib_flow_mcp and a Node, as flowCliMode needs them; the disk helpers on the DiskFile above.
 function withCli(available, run) {
-  const saved = { File, flowCliScript, flowCliNode, readTextFile, writeTextFile, writeManagedTextFile, ensureDirectory,
-    deleteDirectoryTree, flowSkillSourceFile };
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flow-cli-"));
   fs.mkdirSync(path.join(tmp, "lib_flow_mcp/cli"), { recursive: true });
   fs.writeFileSync(path.join(tmp, "lib_flow_mcp/cli/c8o.mjs"), "// c8o\n");
@@ -205,6 +207,25 @@ test("the home gets c8o, its skill and its section, and loses them when the conv
     }
     assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-vibe-generalist"\]/);
     assert.equal(fs.readFileSync(path.join(home, "AGENTS.md"), "utf8").indexOf("c8o command"), -1);
+  });
+});
+
+test("a c8o older than 0.7.0 reads a token file only: its project keeps the Flow MCP server", () => {
+  withCli(true, (tmp) => {
+    const realScript = saved.flowCliScript, projectDir = projectDirectoryByName;
+    projectDirectoryByName = (name) => (name === "lib_flow_mcp" ? new DiskFile(path.join(tmp, "lib_flow_mcp")) : null);
+    flowCliScript = realScript;
+    try {
+      const script = path.join(tmp, "lib_flow_mcp/cli/c8o.mjs");
+      for (const [version, expected] of [["0.6.0", false], ["0.7.0", true], ["0.10.1", true]]) {
+        fs.writeFileSync(script, '#!/usr/bin/env node\nimport { x } from "node:fs";\n\nconst VERSION = "' + version + '";\n');
+        assert.equal(flowCliMode("vibe", LEGACY, {}), expected, version);
+      }
+      fs.writeFileSync(script, "// no version\n");
+      assert.equal(flowCliMode("vibe", LEGACY, {}), false, "no version");
+    } finally {
+      projectDirectoryByName = projectDir;
+    }
   });
 });
 

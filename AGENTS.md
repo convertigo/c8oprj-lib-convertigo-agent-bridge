@@ -244,7 +244,8 @@ same context.
 - The Bridge chooses it with no setting (`flowCliMode`). A Studio conversation of
   the generalist profile, not read only and without an edit profile, on an engine
   with the Flow pack, gets it when the loaded `lib_flow_mcp` has `cli/c8o.mjs`
-  and a Node runs it (`flowCliNode`: the agents' Node, then the engine's PATH).
+  of version 0.7.0 or later (`FLOW_CLI_MINIMUM_VERSION`: an older c8o reads a
+  token file only) and a Node runs it (`flowCliNode`: the agents' Node, then the engine's PATH).
   The agent then works on the project files and promotes them with `c8o sync`,
   through the Flow MCP endpoint in its sources mode, with the same token and
   rights. Anything missing keeps the Flow MCP server.
