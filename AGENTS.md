@@ -220,7 +220,8 @@ same context.
   `X-Convertigo-No-Log`, `X-Convertigo-Reveal-Mode` and
   `X-Convertigo-Guidance-Version` on the session `Convertigo` server: the ones
   of config.toml never reached the engine.
-- One MCP facade for a Flow conversation (`vibeFlowFacade`): when the
+- One MCP facade for a Flow conversation (`vibeFlowFacade`), unless it has Flow
+  by the c8o command (see that section): when the
   conversation profile is `flow` (explicit, or a Flow primary project), the
   Vibe home declares `convertigo-flow` only, in config.toml (no `Convertigo`
   entry, no ACP session server), and the Convertigo tools a Flow project needs
@@ -242,7 +243,7 @@ same context.
 ## Flow by the c8o command (Vibe)
 
 - The Bridge chooses it with no setting (`flowCliMode`). A Studio conversation of
-  the generalist profile, not read only and without an edit profile, on an engine
+  the generalist or `flow` profile, not read only and without an edit profile, on an engine
   with the Flow pack, gets it when the loaded `lib_flow_mcp` has `cli/c8o.mjs`
   of version 0.7.0 or later (`FLOW_CLI_MINIMUM_VERSION`: an older c8o reads a
   token file only) and a Node runs it (`flowCliNode`: the agents' Node, then the engine's PATH).
@@ -261,8 +262,13 @@ same context.
   conversation it removes them. `applyFlowCliEnvironment` gives the process
   `C8O_CONFIG` and puts `bin` first on the PATH. No token is written: `c8o`
   reads `CONVERTIGO_MCP_TOKEN` of the process, renewed with it.
-- The Flow facade (a `flow` conversation), No Code, a read-only Studio and the
-  edit profiles keep their homes. `FLOW_CLI_PROVIDERS` names the agents that get
+- A `flow` conversation (a Flow primary project, or an explicit Flow request) with
+  c8o is no facade (`vibeFlowFacade` answers false): its home keeps the
+  `Convertigo` server for the MCP probe of a turn and the Convertigo tools a Flow
+  project needs, gets the Flow section of AGENTS.md (no Legacy authoring) and
+  leaves the `convertigo-vibe-generalist` skill out of `enabled_skills` (back in
+  a generalist conversation). Without c8o it keeps its facade.
+- No Code, a read-only Studio and the edit profiles keep their homes. `FLOW_CLI_PROVIDERS` names the agents that get
   c8o (Vibe); the home files are the same for Codex and Claude.
   `-Dconvertigo.agent.flowCli=false` keeps the Flow MCP server everywhere.
 - Run `node --test tests/vibe_flow_cli.test.js`.

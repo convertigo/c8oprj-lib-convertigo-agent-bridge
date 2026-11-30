@@ -2951,8 +2951,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Flow primary project), the Vibe home declares `convertigo-flow` only, and the Convertigo tools a Flow project
   // needs come through its relay (LEGACY_RELAY_TOOLS of lib_flow_mcp). Vibe homes are scoped to their conversation,
   // so this changes no other conversation; a Codex home is shared by the user's conversations and keeps both servers.
+  // With Flow by c8o (flowCliMode), a `flow` conversation is no facade: c8o replaces `convertigo-flow`, and the
+  // `Convertigo` server stays for the checks of the session (the MCP probe before a turn).
   function vibeFlowFacade(endpoint, options) {
-    return normalizeSkillProfile(options || {}) === "flow" && vibeFlowMcpEndpoint(endpoint, options).length > 0;
+    return normalizeSkillProfile(options || {}) === "flow" && vibeFlowMcpEndpoint(endpoint, options).length > 0
+      && !flowCliMode("vibe", endpoint, options);
   }
 
   // The same facade for a Claude conversation of the `flow` profile: its convertigo-mcp.json declares `convertigo-flow`
@@ -4436,7 +4439,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (trim(System.getProperty("convertigo.agent.flowCli")).toLowerCase() === "false") {
       return false;
     }
-    if (normalizeSkillProfile(options) !== "generalist" || studioReadOnly(options) || conversationEditProfile(options).length) {
+    var profile = normalizeSkillProfile(options);
+    if ((profile !== "generalist" && profile !== "flow") || studioReadOnly(options) || conversationEditProfile(options).length) {
       return false;
     }
     if (!vibeFlowMcpEndpoint(endpoint, options).length) {
@@ -4493,6 +4497,20 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return env;
   }
 
+  // A `flow` conversation (a Flow primary project, or an explicit Flow request): Flow only, as its facade was.
+  function vibeFlowCliFlowSection() {
+    return [
+      FLOW_CLI_HEADING,
+      "",
+      "This conversation builds with Convertigo Flow through the `c8o` command on the project files: use the `" + FLOW_CLI_SKILL_SLUG + "` skill (`c8o help`, then `c8o guide sources`). This home has no Flow MCP server.",
+      "The `Convertigo` MCP server stays for the checks of the session and the Convertigo tools a Flow project needs; `c8o <tool>` reaches them too. Legacy Convertigo or NGX authoring is not available in this conversation: if the user asks for it, say so instead of working around it.",
+      "",
+      "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
+      "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
+      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`)."
+    ].join("\n");
+  }
+
   function vibeFlowCliSection() {
     return [
       FLOW_CLI_HEADING,
@@ -4512,8 +4530,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     ].join("\n");
   }
 
-  // AGENTS.md with the c8o section placed before the compaction rules (or at the end), or without it.
-  function mergeVibeFlowCliSection(text, enabled) {
+  // AGENTS.md with the c8o section placed before the compaction rules (or at the end), or without it; flowConversation:
+  // the section of a `flow` conversation.
+  function mergeVibeFlowCliSection(text, enabled, flowConversation) {
     var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
     var start = source.indexOf(FLOW_CLI_HEADING);
     var without = source;
@@ -4524,21 +4543,30 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (!enabled) {
       return without;
     }
+    var section = flowConversation === true ? vibeFlowCliFlowSection() : vibeFlowCliSection();
     var at = without.indexOf(VIBE_COMPACTION_RULES_HEADING);
     return at >= 0
-      ? without.substring(0, at).replace(/\s+$/, "") + "\n\n" + vibeFlowCliSection() + "\n\n" + without.substring(at)
-      : without.replace(/\s+$/, "") + "\n\n" + vibeFlowCliSection() + "\n";
+      ? without.substring(0, at).replace(/\s+$/, "") + "\n\n" + section + "\n\n" + without.substring(at)
+      : without.replace(/\s+$/, "") + "\n\n" + section + "\n";
   }
 
-  // enabled_skills of config.toml with the c8o skill, or without it.
-  function mergeVibeFlowCliSkills(text, enabled) {
+  // enabled_skills of config.toml with the c8o skill, or without it; a `flow` conversation leaves out the Legacy skill,
+  // as its facade had the Flow skills only (the skill files stay: the explicit list hides them).
+  var VIBE_LEGACY_SKILL_SLUG = "convertigo-vibe-generalist";
+  // legacySkill: the Legacy skill is in the home, so a generalist conversation that was a `flow` one gets it back.
+  function mergeVibeFlowCliSkills(text, enabled, flowConversation, legacySkill) {
     var next = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
     var skillsMatch = /^enabled_skills\s*=\s*\[([^\]]*)\]/m.exec(next);
     if (skillsMatch === null) {
       return next;
     }
     var current = tomlStringArrayValues(skillsMatch[1]);
-    var wanted = current.filter(function (slug) { return slug !== FLOW_CLI_SKILL_SLUG; });
+    var wanted = current.filter(function (slug) {
+      return slug !== FLOW_CLI_SKILL_SLUG && !(enabled && flowConversation === true && slug === VIBE_LEGACY_SKILL_SLUG);
+    });
+    if (enabled && flowConversation !== true && legacySkill === true && wanted.indexOf(VIBE_LEGACY_SKILL_SLUG) < 0) {
+      wanted.unshift(VIBE_LEGACY_SKILL_SLUG);
+    }
     if (enabled) {
       wanted.push(FLOW_CLI_SKILL_SLUG);
     }
@@ -4553,6 +4581,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return report;
     }
     var enabled = flowCliMode("vibe", mcpEndpoint, options);
+    var flowConversation = enabled && normalizeSkillProfile(options) === "flow";
     try {
       var bin = new File(vibeHome, "bin");
       var files = [new File(vibeHome, FLOW_CLI_CONFIG_FILE), new File(bin, "c8o"), new File(bin, "c8o.cmd")];
@@ -4589,7 +4618,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
         var config = String(readTextFile(configFile));
-        var mergedConfig = mergeVibeFlowCliSkills(config, enabled);
+        var mergedConfig = mergeVibeFlowCliSkills(config, enabled, flowConversation,
+          new File(new File(vibeHome, "skills"), VIBE_LEGACY_SKILL_SLUG).isDirectory());
         if (mergedConfig !== config.replace(/\r\n?/g, "\n")) {
           writeTextFile(configFile, mergedConfig);
           report.generated.push("config.toml (" + (enabled ? "c8o skill" : "c8o skill removed") + ")");
@@ -4598,7 +4628,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var agentsFile = new File(vibeHome, "AGENTS.md");
       if (agentsFile.isFile()) {
         var agents = String(readTextFile(agentsFile));
-        var mergedAgents = mergeVibeFlowCliSection(agents, enabled);
+        var mergedAgents = mergeVibeFlowCliSection(agents, enabled, flowConversation);
         if (mergedAgents !== agents.replace(/\r\n?/g, "\n")) {
           writeTextFile(agentsFile, mergedAgents);
           report.generated.push("AGENTS.md (" + FLOW_CLI_HEADING.replace(/^#+\s*/, "") + ")");

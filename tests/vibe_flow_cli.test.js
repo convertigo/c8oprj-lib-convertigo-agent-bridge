@@ -124,8 +124,10 @@ test("a Vibe Studio conversation gets c8o when the engine, lib_flow_mcp and a No
     // Codex and Claude: the same home files, not on yet
     assert.equal(flowCliMode("codex", LEGACY, {}), false);
     assert.equal(flowCliMode("claude", LEGACY, {}), false);
-    // the Flow facade, No Code, a read-only Studio and the edit profiles keep their homes
-    assert.equal(flowCliMode("vibe", LEGACY, { agentProfile: "flow" }), false);
+    // a `flow` conversation gets it too, instead of its facade; No Code, a read-only Studio and the edit profiles keep
+    // their homes
+    assert.equal(flowCliMode("vibe", LEGACY, { agentProfile: "flow" }), true);
+    assert.equal(vibeFlowFacade(LEGACY, { agentProfile: "flow" }), false);
     assert.equal(flowCliMode("vibe", LEGACY, { agentProfile: "nocode" }), false);
     const readOnly = studioReadOnly, editProfile = conversationEditProfile;
     studioReadOnly = () => true;
@@ -143,10 +145,14 @@ test("a Vibe Studio conversation gets c8o when the engine, lib_flow_mcp and a No
     const system = System;
     System = { getProperty: (name) => (name === "convertigo.agent.flowCli" ? "false" : null), getenv: () => "" };
     assert.equal(flowCliMode("vibe", LEGACY, {}), false);
+    assert.equal(vibeFlowFacade(LEGACY, { agentProfile: "flow" }), true);
     System = system;
   });
-  // without the command or without a Node: the Flow MCP server
-  withCli(false, () => assert.equal(flowCliMode("vibe", LEGACY, {}), false));
+  // without the command or without a Node: the Flow MCP server, and the facade of a `flow` conversation
+  withCli(false, () => {
+    assert.equal(flowCliMode("vibe", LEGACY, {}), false);
+    assert.equal(vibeFlowFacade(LEGACY, { agentProfile: "flow" }), true);
+  });
 });
 
 test("with c8o, config.toml has no convertigo-flow server; without it, the Flow pack is unchanged", () => {
@@ -198,8 +204,11 @@ test("the home gets c8o, its skill and its section, and loses them when the conv
     assert.equal(env.C8O_CONFIG, path.join(home, "c8o.json"));
     assert.equal(env.PATH, path.join(home, "bin") + ":/usr/bin");
     assert.deepEqual(applyFlowCliEnvironment({ PATH: "/usr/bin" }, home, "codex", LEGACY, {}), { PATH: "/usr/bin" });
-    // the same conversation as a `flow` facade: no c8o left
-    report = syncVibeFlowCli({ agentProfile: "flow" }, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
+    // the same conversation on a server that keeps the Flow MCP server: no c8o left
+    const system = System;
+    System = { getProperty: (name) => (name === "convertigo.agent.flowCli" ? "false" : null), getenv: () => "" };
+    report = syncVibeFlowCli({}, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
+    System = system;
     assert.equal(report.ok, true, report.error);
     assert.equal(report.flowCli, false);
     for (const gone of ["c8o.json", "bin/c8o", "bin/c8o.cmd", "skills/convertigo-flow-cli"]) {
@@ -208,6 +217,31 @@ test("the home gets c8o, its skill and its section, and loses them when the conv
     assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-vibe-generalist"\]/);
     assert.equal(fs.readFileSync(path.join(home, "AGENTS.md"), "utf8").indexOf("c8o command"), -1);
   });
+});
+
+test("a `flow` conversation with c8o: the Convertigo server for its checks, c8o, the Flow section and no Legacy skill", () => {
+  withCli(true, (tmp) => {
+    // config.toml: `Convertigo` stays (the MCP probe of a turn), no `convertigo-flow`
+    assert.deepEqual(serverNames(vibeConfig(LEGACY, { agentProfile: "flow" })), ["Convertigo"]);
+    const home = path.join(tmp, "home");
+    fs.mkdirSync(path.join(home, "skills/convertigo-vibe-generalist"), { recursive: true });
+    fs.writeFileSync(path.join(home, "config.toml"), 'enabled_skills = ["convertigo-vibe-generalist"]\n\n[[mcp_servers]]\nname = "Convertigo"\n');
+    fs.writeFileSync(path.join(home, "AGENTS.md"), "# Convertigo Vibe Workspace\n\n## After a context compaction (Convertigo)\n\n- Reload.\n");
+    let report = syncVibeFlowCli({ agentProfile: "flow" }, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
+    assert.equal(report.ok, true, report.error);
+    assert.equal(report.flowCli, true);
+    assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-flow-cli"\]/);
+    const agents = fs.readFileSync(path.join(home, "AGENTS.md"), "utf8");
+    assert.match(agents, /This conversation builds with Convertigo Flow through the `c8o` command/);
+    assert.match(agents, /Legacy Convertigo or NGX authoring is not available in this conversation/);
+    assert.equal(agents.indexOf("Route once before authoring"), -1);
+    // the same home in a generalist conversation: the Legacy skill and the routing section come back
+    report = syncVibeFlowCli({}, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
+    assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-vibe-generalist", "convertigo-flow-cli"\]/);
+    assert.match(fs.readFileSync(path.join(home, "AGENTS.md"), "utf8"), /Route once before authoring/);
+  });
+  // without c8o, a `flow` conversation keeps its facade: `convertigo-flow` only
+  withCli(false, () => assert.deepEqual(serverNames(vibeConfig(LEGACY, { agentProfile: "flow" })), ["convertigo-flow"]));
 });
 
 test("a c8o older than 0.7.0 reads a token file only: its project keeps the Flow MCP server", () => {
