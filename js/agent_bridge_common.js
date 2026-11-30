@@ -2940,10 +2940,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return revision.length ? endpointQueryParameter(endpoint, "toolsRevision", revision) : trim(endpoint);
   }
 
-  // The url the `convertigo-flow` server of a Vibe home must carry, "" without a Flow pack.
+  // The url the `convertigo-flow` server of a Vibe home must carry, "" without a Flow pack or with Flow by c8o
+  // (flowCliMode): that home has no Flow MCP server.
   function vibeExpectedFlowMcpUrl(endpoint, options) {
     var flow = vibeFlowMcpEndpoint(endpoint, options);
-    return flow.length ? vibeFlowMcpTransportEndpoint(flow, options) : "";
+    return flow.length && !flowCliMode("vibe", endpoint, options) ? vibeFlowMcpTransportEndpoint(flow, options) : "";
   }
 
   // One MCP facade for a Flow conversation: when the conversation profile is `flow` (an explicit Flow request, or a
@@ -4372,6 +4373,235 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       report.flowPackStatus = "error";
       report.error = String(e);
       report.message = "Unable to install the Flow capability pack in the Vibe home";
+    }
+    return report;
+  }
+
+  // Flow by its command line instead of its MCP server, chosen by the Bridge with no setting: the `c8o` command of
+  // lib_flow_mcp (cli/c8o.mjs) works on the project files and calls the Flow MCP endpoint in its sources mode, with the
+  // token of the process (CONVERTIGO_MCP_TOKEN) and the headers of the conversation. A conversation gets it when the
+  // engine has the Flow pack, the loaded lib_flow_mcp has the command, a Node runs it and the agent has a shell on the
+  // engine's files: a Studio conversation of the generalist profile, not read only, without an edit profile. Its home
+  // then gets c8o.json, a bin/c8o launcher first on the PATH, the convertigo-flow-cli skill and a section of
+  // instructions, and no `convertigo-flow` server. Anything missing keeps the Flow MCP server, and the Flow facade (a
+  // `flow` conversation), No Code and the edit profiles keep their homes. The home files are the same for every agent
+  // with a home of its own; FLOW_CLI_PROVIDERS says which agents get them (Vibe first).
+  var FLOW_CLI_PROVIDERS = { vibe: true };
+  var FLOW_CLI_REVISION = "v1";
+  var FLOW_CLI_SKILL_SLUG = "convertigo-flow-cli";
+  var FLOW_CLI_CONFIG_FILE = "c8o.json";
+  var FLOW_CLI_HEADING = "## Convertigo Flow by the c8o command";
+
+  // cli/c8o.mjs of the loaded lib_flow_mcp, or null.
+  function flowCliScript() {
+    var projectDir = projectDirectoryByName("lib_flow_mcp");
+    if (projectDir === null) {
+      return null;
+    }
+    var script = new File(new File(projectDir, "cli"), "c8o.mjs");
+    return script.isFile() ? script : null;
+  }
+
+  // The Node that runs c8o: the agents' Node (nodeRuntimeSearchPath), then the PATH of the engine; "" without one.
+  function flowCliNode(options) {
+    var names = String(System.getProperty("os.name") || "").toLowerCase().indexOf("win") === 0 ? ["node.exe"] : ["node"];
+    var dirs = (nodeRuntimeSearchPath(options || {}) + String(File.pathSeparator) + String(System.getenv("PATH") || ""))
+      .split(String(File.pathSeparator));
+    for (var i = 0; i < dirs.length; i++) {
+      for (var j = 0; trim(dirs[i]).length && j < names.length; j++) {
+        var candidate = new File(trim(dirs[i]), names[j]);
+        if (candidate.isFile() && candidate.canExecute()) {
+          return filePath(candidate);
+        }
+      }
+    }
+    return "";
+  }
+
+  // Flow by c8o for this conversation of `provider` (see above).
+  function flowCliMode(provider, endpoint, options) {
+    options = options || {};
+    if (FLOW_CLI_PROVIDERS[trim(provider).toLowerCase()] !== true) {
+      return false;
+    }
+    // a server can keep the Flow MCP server for every conversation: -Dconvertigo.agent.flowCli=false
+    if (trim(System.getProperty("convertigo.agent.flowCli")).toLowerCase() === "false") {
+      return false;
+    }
+    if (normalizeSkillProfile(options) !== "generalist" || studioReadOnly(options) || conversationEditProfile(options).length) {
+      return false;
+    }
+    if (!vibeFlowMcpEndpoint(endpoint, options).length) {
+      return false;
+    }
+    try {
+      return flowCliScript() !== null && flowCliNode(options).length > 0;
+    } catch (_noFlowCli) {
+      return false;
+    }
+  }
+
+  // The headers c8o adds to each call: the ones the Flow MCP server of the conversation carries (vibeConfigMcpHeaderLines).
+  function flowCliHeaders(options) {
+    var headers = {};
+    var viewerDebugPort = intValue(options && options.viewerDebugPort, 0, 0, 65535);
+    if (viewerDebugPort >= 1024) {
+      headers["X-Convertigo-Viewer-Debug-Port"] = String(viewerDebugPort);
+      if (mcpConversationId(options).length) {
+        headers["X-Convertigo-Conversation-Id"] = mcpConversationId(options);
+      }
+    }
+    return headers;
+  }
+
+  function flowCliConfig(endpoint, options) {
+    var config = { url: vibeFlowMcpEndpoint(endpoint, options), headers: flowCliHeaders(options) };
+    var project = resolveProjectIdOption(options || {});
+    if (project.length) {
+      config.project = project;
+    }
+    return JSON.stringify(config, null, 2) + "\n";
+  }
+
+  function flowCliLauncher(node, script) {
+    return "#!/bin/sh\n# c8o of lib_flow_mcp, written by the Convertigo agent bridge\nexec \"" + node + "\" \"" + script + "\" \"$@\"\n";
+  }
+
+  function flowCliLauncherCmd(node, script) {
+    return "@echo off\r\nrem c8o of lib_flow_mcp, written by the Convertigo agent bridge\r\n\"" + node + "\" \"" + script + "\" %*\r\n";
+  }
+
+  // The environment of an agent process whose home has c8o (C8O_CONFIG, bin first on the PATH); unchanged otherwise.
+  function applyFlowCliEnvironment(env, home, provider, endpoint, options) {
+    if (!trim(home).length || !flowCliMode(provider, endpoint, options)) {
+      return env;
+    }
+    var config = new File(trim(home), FLOW_CLI_CONFIG_FILE);
+    if (!config.isFile()) {
+      return env;
+    }
+    env.C8O_CONFIG = filePath(config);
+    env.PATH = filePath(new File(trim(home), "bin")) + String(File.pathSeparator) + (trim(env.PATH) || String(System.getenv("PATH") || ""));
+    return env;
+  }
+
+  function vibeFlowCliSection() {
+    return [
+      FLOW_CLI_HEADING,
+      "",
+      "This is a Low Code Studio session. Legacy Convertigo uses the `Convertigo` MCP server; Convertigo Flow uses the `c8o` command on the project files: this home has no Flow MCP server.",
+      "The No Code capability is unavailable to the Studio user and must never be used from this session. Route once before authoring:",
+      "",
+      "1. An explicit user request for Flow, FlowScript, or Flow Svelte wins: use the `" + FLOW_CLI_SKILL_SLUG + "` skill and the `c8o` command (`c8o help`, then `c8o guide sources`).",
+      "2. An explicit user request for legacy Convertigo or NGX wins: use the `convertigo-vibe-generalist` skill and the `Convertigo` MCP server (`Convertigo_*` tools).",
+      "3. For an existing project, a FlowEngine or Flow frontend selects Flow; legacy Sequences, Connectors, Application, or NGX objects select Legacy for the corresponding work.",
+      "4. A mixed project may require both routes, but each change must use the route that owns the target model. Never edit Convertigo YAML or generated files to cross the boundary.",
+      "5. If a new-project request is genuinely ambiguous, prefer the technology named by the user. Ask one short question only when the choice changes the requested product behavior.",
+      "",
+      "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
+      "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
+      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect."
+    ].join("\n");
+  }
+
+  // AGENTS.md with the c8o section placed before the compaction rules (or at the end), or without it.
+  function mergeVibeFlowCliSection(text, enabled) {
+    var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    var start = source.indexOf(FLOW_CLI_HEADING);
+    var without = source;
+    if (start >= 0) {
+      var end = source.indexOf("\n## ", start + FLOW_CLI_HEADING.length);
+      without = (source.substring(0, start).replace(/\s+$/, "") + (end >= 0 ? "\n\n" + source.substring(end + 1) : "")).replace(/\s+$/, "") + "\n";
+    }
+    if (!enabled) {
+      return without;
+    }
+    var at = without.indexOf(VIBE_COMPACTION_RULES_HEADING);
+    return at >= 0
+      ? without.substring(0, at).replace(/\s+$/, "") + "\n\n" + vibeFlowCliSection() + "\n\n" + without.substring(at)
+      : without.replace(/\s+$/, "") + "\n\n" + vibeFlowCliSection() + "\n";
+  }
+
+  // enabled_skills of config.toml with the c8o skill, or without it.
+  function mergeVibeFlowCliSkills(text, enabled) {
+    var next = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    var skillsMatch = /^enabled_skills\s*=\s*\[([^\]]*)\]/m.exec(next);
+    if (skillsMatch === null) {
+      return next;
+    }
+    var current = tomlStringArrayValues(skillsMatch[1]);
+    var wanted = current.filter(function (slug) { return slug !== FLOW_CLI_SKILL_SLUG; });
+    if (enabled) {
+      wanted.push(FLOW_CLI_SKILL_SLUG);
+    }
+    return wanted.join("\n") === current.join("\n") ? next
+      : next.substring(0, skillsMatch.index) + "enabled_skills = " + tomlArray(wanted) + next.substring(skillsMatch.index + skillsMatch[0].length);
+  }
+
+  // The c8o files of a home (flowCliMode), or their removal when the conversation has the Flow MCP server.
+  function syncVibeFlowCli(options, vibeHome, mcpEndpoint, report) {
+    options = options || {};
+    if (report.ok !== true || boolValue(options.dryRun, false)) {
+      return report;
+    }
+    var enabled = flowCliMode("vibe", mcpEndpoint, options);
+    try {
+      var bin = new File(vibeHome, "bin");
+      var files = [new File(vibeHome, FLOW_CLI_CONFIG_FILE), new File(bin, "c8o"), new File(bin, "c8o.cmd")];
+      var skillDir = new File(new File(vibeHome, "skills"), FLOW_CLI_SKILL_SLUG);
+      if (enabled) {
+        var source = flowSkillSourceFile(options, FLOW_CLI_SKILL_SLUG);
+        if (source === null) {
+          throw new Error("Missing Flow skill source: " + FLOW_CLI_SKILL_SLUG);
+        }
+        var script = filePath(flowCliScript()), node = flowCliNode(options);
+        var contents = [flowCliConfig(mcpEndpoint, options), flowCliLauncher(node, script), flowCliLauncherCmd(node, script)];
+        ensureDirectory(bin);
+        for (var i = 0; i < files.length; i++) {
+          var write = writeManagedTextFile(files[i], contents[i], false);
+          (write.status === "unchanged" ? report.reused : report.copied).push(String(files[i].getName()));
+        }
+        files[1].setExecutable(true, false);
+        var skill = writeManagedTextFile(new File(skillDir, "SKILL.md"), readTextFile(source), false);
+        (skill.status === "unchanged" ? report.reused : report.copied).push("skills/" + FLOW_CLI_SKILL_SLUG + "/SKILL.md");
+      } else {
+        var removed = [], errors = [];
+        for (var j = 0; j < files.length; j++) {
+          if (files[j].isFile() && !files[j]["delete"]()) {
+            errors.push(filePath(files[j]));
+          }
+        }
+        if (skillDir.exists()) {
+          deleteDirectoryTree(skillDir, removed, errors);
+        }
+        if (errors.length) {
+          throw new Error("Unable to remove the c8o files: " + JSON.stringify(errors));
+        }
+      }
+      var configFile = new File(vibeHome, "config.toml");
+      if (configFile.isFile()) {
+        var config = String(readTextFile(configFile));
+        var mergedConfig = mergeVibeFlowCliSkills(config, enabled);
+        if (mergedConfig !== config.replace(/\r\n?/g, "\n")) {
+          writeTextFile(configFile, mergedConfig);
+          report.generated.push("config.toml (" + (enabled ? "c8o skill" : "c8o skill removed") + ")");
+        }
+      }
+      var agentsFile = new File(vibeHome, "AGENTS.md");
+      if (agentsFile.isFile()) {
+        var agents = String(readTextFile(agentsFile));
+        var mergedAgents = mergeVibeFlowCliSection(agents, enabled);
+        if (mergedAgents !== agents.replace(/\r\n?/g, "\n")) {
+          writeTextFile(agentsFile, mergedAgents);
+          report.generated.push("AGENTS.md (" + FLOW_CLI_HEADING.replace(/^#+\s*/, "") + ")");
+        }
+      }
+      report.flowCli = enabled;
+    } catch (e) {
+      report.ok = false;
+      report.flowCli = false;
+      report.error = String(e);
+      report.message = "Unable to install the c8o command in the Vibe home";
     }
     return report;
   }
@@ -7177,9 +7407,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       // pack when the engine has Flow. The `flow` profile is a routing hint and gets the same home.
       var studioMcpEndpoint = resolveMcpEndpoint(options);
       if (vibeFlowFacade(studioMcpEndpoint, options)) {
-        return setupVibeFlowFacadeHome(options, new File(home), studioMcpEndpoint);
+        // a facade home has no c8o: a home that had it loses it
+        return syncVibeFlowCli(options, new File(home), studioMcpEndpoint, setupVibeFlowFacadeHome(options, new File(home), studioMcpEndpoint));
       }
       var studioReport = setupVibeFromMcpProject(options, new File(home), vibeLegacyMcpEndpoint(studioMcpEndpoint));
+      // Flow by c8o (flowCliMode), whose home the Flow pack leaves without the Flow MCP server, or its removal; each
+      // sync keeps the skills and the section of the other
+      studioReport = syncVibeFlowCli(options, new File(home), studioMcpEndpoint, studioReport);
       studioReport = syncVibeFlowPack(options, new File(home), studioMcpEndpoint, studioReport);
       // the conversation's edit profile, after both: it narrows what they allow
       return syncVibeEditProfile(options, new File(home), studioReport);

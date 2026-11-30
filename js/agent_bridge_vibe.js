@@ -122,6 +122,11 @@
         if (expectedFlowEndpoint.length) {
           intentFields.flowEndpoint = expectedFlowEndpoint;
         }
+        // Only a home with Flow by c8o records it (flowCliMode): that home has no Flow MCP server, and leaving or
+        // getting c8o writes config.toml again
+        if (flowCliMode("vibe", setup.mcpEndpoint, options)) {
+          intentFields.flowCli = FLOW_CLI_REVISION;
+        }
         // Only a home with the Playwright server records the tools it leaves out: a home written before has them all
         // and is written again once.
         if (expectedPlaywright !== null) {
@@ -766,9 +771,11 @@
       env.PATH = vibeNodePath + String(File.pathSeparator) + String(System.getenv("PATH") || "");
     }
     applyManagedMcpEnvironment(env, options);
+    var mcpEndpoint = trim(options.mcpEndpoint) || setup.setup.mcpEndpoint || resolveMcpEndpoint(options);
+    // Flow by c8o: its configuration and launcher, written in the home by syncVibeFlowCli
+    applyFlowCliEnvironment(env, vibeHome, "vibe", mcpEndpoint, options);
     startupMark("env");
     var cwd = normalizeDirectory(options.cwd, setup.setup.workspaceRoot, setup.setup.workspaceRoot);
-    var mcpEndpoint = trim(options.mcpEndpoint) || setup.setup.mcpEndpoint || resolveMcpEndpoint(options);
     var command = parseCommand(options.command, [setup.setup.vibeAcp.path || "vibe-acp"]);
     // A No Code session works in its own folder; under sandboxed-shell the engine's helper confines vibe-acp to it.
     var noCodeSandbox = null;

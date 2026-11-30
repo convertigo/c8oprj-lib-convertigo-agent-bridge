@@ -239,6 +239,33 @@ same context.
   MCP like a `mcp_Convertigo.*` one (`vibeMcpLostReason`).
 - Run `node --test tests/vibe_flow_pack.test.js`.
 
+## Flow by the c8o command (Vibe)
+
+- The Bridge chooses it with no setting (`flowCliMode`). A Studio conversation of
+  the generalist profile, not read only and without an edit profile, on an engine
+  with the Flow pack, gets it when the loaded `lib_flow_mcp` has `cli/c8o.mjs`
+  and a Node runs it (`flowCliNode`: the agents' Node, then the engine's PATH).
+  The agent then works on the project files and promotes them with `c8o sync`,
+  through the Flow MCP endpoint in its sources mode, with the same token and
+  rights. Anything missing keeps the Flow MCP server.
+- That home has no `convertigo-flow` server: `vibeExpectedFlowMcpUrl` answers ""
+  so `writeLocalVibeConfig` and `syncVibeFlowPack` leave out the server, its tool
+  permissions, its three skills and its routing section. The intent records
+  `flowCli`, so leaving or getting c8o writes config.toml again.
+- `syncVibeFlowCli` (before `syncVibeFlowPack`) writes `c8o.json` (the Flow MCP
+  url, the conversation and viewer headers, the conversation's project), the
+  `bin/c8o` and `bin/c8o.cmd` launchers (the Node and the script by absolute
+  path), the `convertigo-flow-cli` skill in `enabled_skills`, and the section
+  `## Convertigo Flow by the c8o command` of AGENTS.md; for any other
+  conversation it removes them. `applyFlowCliEnvironment` gives the process
+  `C8O_CONFIG` and puts `bin` first on the PATH. No token is written: `c8o`
+  reads `CONVERTIGO_MCP_TOKEN` of the process, renewed with it.
+- The Flow facade (a `flow` conversation), No Code, a read-only Studio and the
+  edit profiles keep their homes. `FLOW_CLI_PROVIDERS` names the agents that get
+  c8o (Vibe); the home files are the same for Codex and Claude.
+  `-Dconvertigo.agent.flowCli=false` keeps the Flow MCP server everywhere.
+- Run `node --test tests/vibe_flow_cli.test.js`.
+
 ## Flow capability pack for Claude
 
 - A Claude conversation of the `flow` profile (explicit, or a Flow primary
