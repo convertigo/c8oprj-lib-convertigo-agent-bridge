@@ -4512,7 +4512,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
-      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`)."
+      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`).",
+      VIBE_PLAYWRIGHT_TOOLS_RULE
     ].join("\n");
   }
 
@@ -4531,7 +4532,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
-      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect."
+      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect.",
+      VIBE_PLAYWRIGHT_TOOLS_RULE
     ].join("\n");
   }
 
@@ -4688,6 +4690,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Vibe has no MCP `resources/read`: read a guide with `flow-resource-get` and its `uri` (`flow://guide/<name>`, `flow://lib/<library>/<guide>`); the text is in `structuredContent.text`.",
       "- Provide model credentials through the process environment; do not copy secrets into this isolated home.",
       "- Never hand-edit Convertigo YAML or generated files: change source objects through the MCP tools.",
+      VIBE_PLAYWRIGHT_TOOLS_RULE,
       AGENT_TEMP_DIR_RULE,
       "",
       "## After a context compaction (Convertigo Flow)",
@@ -5269,6 +5272,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // How a proof drives the viewer without a verifier sub-agent (Flow, a session without browser-verify).
   var PLAYWRIGHT_DEDICATED_PROOF_TOOLS = "the dedicated Playwright tools: `browser_navigate` to the page, `browser_snapshot` for the element refs, `browser_fill_form` to fill a whole form in one call, `browser_click`, `browser_type`, `browser_evaluate` to read several values in one call, and `browser_take_screenshot`";
 
+  // Vibe keeps the tools of its MCP servers behind search_tool_functions: each search is a model request of several
+  // seconds, two of them before the first browser proof of a frontend (pulse, 01/12). Called from run_typescript by their
+  // exact names, the Playwright tools need no search (as the rows of a No Code application, noCodeRowsRule).
+  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\" })`, and, with the refs of the snapshot, `tools.mcp_playwright.browser_click`, `tools.mcp_playwright.browser_type`, `tools.mcp_playwright.browser_fill_form`.";
+
   // The folder where an agent writes its temporary files (payloads, scripts, notes): one per conversation, under its
   // working directory, created by the Bridge when it starts the conversation's process (prepareAgentTempDir) and named
   // to the agent at the start of each turn (withAgentTempDirPrompt). A Studio session works in the workspace root, where
@@ -5613,6 +5621,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var playwrightDownloads = isVibe && vibePlaywrightFilesDir(options).length
       ? "`downloads/` of that temporary folder" : "`.playwright-mcp/downloads/`";
     var agentBrowser = studioAgentBrowserCdpPort() > 0;
+    var playwrightTool = function(name) { return (isVibe ? "tools.mcp_playwright." : "playwright.") + name; };
     if (isNoCode) {
       return [
         "# Convertigo No Code Agent Instructions",
@@ -5654,8 +5663,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         : "- Playwright MCP files live in `.playwright-mcp/` under your working directory: pass `filename:\".playwright-mcp/<name>.png\"` to `browser_take_screenshot` (a bare file name lands in the working directory itself)") + "; to reload the viewer, call `browser_navigate` with its URL, never `location.reload()` inside `browser_evaluate` (the navigation destroys the evaluation context); and a file the viewer downloads (an export) is saved without any dialog in " + playwrightDownloads + ", where you can read it. Playwright does not manage the downloads of the attached Studio browser, so `page.waitForEvent('download')` never fires there: click, then wait for the file to appear in " + playwrightDownloads + " (poll its listing with a bounded wait, newest file first) and read it. Playwright MCP only reads files inside your working directory: a file to upload with `browser_file_upload` goes in the temporary folder of this conversation.",
       AGENT_TEMP_DIR_RULE,
       "- For viewer automation, use the Playwright MCP tools exposed by the managed Codex configuration. Do not run ad hoc shell scripts with `require('playwright')`, and do not launch a separate browser unless explicitly needed.",
+      isVibe ? VIBE_PLAYWRIGHT_TOOLS_RULE : "",
       agentBrowser ? STUDIO_AGENT_BROWSER_READY_RULE : (isFlow ? "- Use Playwright only after the capability pack reports that the dev viewer is ready and the managed browser target shows that viewer." : "- Use Playwright only after `mobile-builder-open` reports both `browserDebugPortMatched:true` and `browserControlReady:true`."),
-      "- Known-good fast check: `playwright.browser_tabs({action:\"list\"})`, then `playwright.browser_find({text:\"<visible text>\"})`; use `playwright.browser_evaluate({function:\"...\"})` only for DOM state or timing. Do not probe unsupported browser features first.",
+      "- Known-good fast check: `" + playwrightTool("browser_tabs") + "({action:\"list\"})`, then `" + playwrightTool("browser_find") + "({text:\"<visible text>\"})`; use `" + playwrightTool("browser_evaluate") + "({function:\"...\"})` only for DOM state or timing. Do not probe unsupported browser features first.",
       // Flow sessions do not use the legacy Convertigo MCP surface, so browser-verify is not theirs: they prove with the
       // dedicated Playwright tools.
       isFlow ? "- For a functional proof (a login, a path through pages, a form, the values to check), drive the viewer with " + PLAYWRIGHT_DEDICATED_PROOF_TOOLS + " with `filename:\".playwright-mcp/<page>.png\"` at each page. Each call costs a full model step: fill a form with one `browser_fill_form` and read the values of a page with one `browser_evaluate`, not one call per field or value. Then check the screenshots (with `image-describe` when your model cannot read images)." : "- Delegate each functional and visual browser proof (a login, a path through pages, a form, the values and the look to check) to a verifier sub-agent, the Convertigo MCP tool `subagent-run` with `profile:\"verifier\"` (or its shortcut `browser-verify`), one run per lot: `task` = what to prove, and in `inputs`: `url` = `viewerHomeUrl`, `paths` = one plain-language path per user journey with the values to type and the result to read, `checks` = the acceptance criteria with the exact expected texts, `hints` = demo accounts and expected values. A call answers within about 50 s: on `status:\"running\"`, call it again with the id alone (`runId`, or `verificationId` for `browser-verify`) until the report comes. Its vision sub-agent drives the same viewer and returns each check with its evidence, the visual defects (glued texts, overlaps, cut text, missing accents) and its screenshots; it never edits the project. Fix what it reports and verify the affected paths again; check a doubtful finding with `image-describe` or one targeted Playwright call. Without `browser-verify`, prove each path with " + PLAYWRIGHT_DEDICATED_PROOF_TOOLS + "; fill a form with one `browser_fill_form` and read the values of a page with one `browser_evaluate`, not one call per field or value.",

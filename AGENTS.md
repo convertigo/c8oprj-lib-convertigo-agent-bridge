@@ -194,6 +194,16 @@ same context.
   project (Playwright 0.0.86 refused a named capture outside `<project>/.playwright-mcp`
   and `<project>`), and where the viewer downloads land (`downloads/`). The Vibe
   instructions say so. Codex and the provider runtime have no folder argument.
+- Vibe keeps the tools of its MCP servers behind `search_tool_functions`, a model
+  request of several seconds each time (two before the first browser proof of a
+  frontend on Windows). The Vibe instructions name the Playwright tools as
+  `run_typescript` calls them, `tools.mcp_playwright.browser_navigate({ url })` and the
+  others (`VIBE_PLAYWRIGHT_TOOLS_RULE`), so that no search is needed, as for the rows
+  of a No Code application (`noCodeRowsRule`). A Studio Vibe home takes its AGENTS.md
+  from the Convertigo MCP project (`_setupVibe`): the rule is in the sections the Bridge
+  writes there (`vibeFlowCliFlowSection`, `vibeFlowCliSection`, `vibeFlowFacadeAgents`)
+  and in `agentSkillInstructions`. The other providers keep their names.
+  Run `node tests/vibe_playwright_tool_names.test.js`.
 - A Vibe or Codex agent works in the folder of the selected project
   (`agentWorkingDirectory`, `entry.workDir`: the process, the ACP session, the Codex
   threads, turns and exec run): the engine knows that folder (`projectDirectoryByName`),
