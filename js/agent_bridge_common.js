@@ -5609,6 +5609,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var isNoCode = capabilityProfile.id === "nocode";
     var isFlow = capabilityProfile.id === "flow";
     var isVibe = normalizeProvider(provider) === "vibe";
+    // with a temporary folder (--files-dir and --output-dir), Playwright saves the downloads of the viewer there
+    var playwrightDownloads = isVibe && vibePlaywrightFilesDir(options).length
+      ? "`downloads/` of that temporary folder" : "`.playwright-mcp/downloads/`";
     var agentBrowser = studioAgentBrowserCdpPort() > 0;
     if (isNoCode) {
       return [
@@ -5647,8 +5650,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       isFlow ? "" : "- If `mobile-builder-open(stateOnly=true)` returns `status:\"stopped\"`, immediately call it once with `stateOnly=false, wait=false`; do not spend a timeout polling an inactive builder.",
       agentBrowser ? STUDIO_AGENT_BROWSER_PAGE_RULE : "- Studio JxBrowser exposes one existing visible page over CDP, not a normal multi-tab browser. Reuse it and do not create, open, close, select, or navigate tabs/pages.",
       (isVibe && vibePlaywrightFilesDir(options).length
-        ? "- Playwright MCP files live in `.playwright-mcp/` under your working directory, but a capture (`browser_take_screenshot`, `browser_pdf_save`) named with a relative `filename` is saved in the temporary folder of this conversation: read it at the path the tool answers"
-        : "- Playwright MCP files live in `.playwright-mcp/` under your working directory: pass `filename:\".playwright-mcp/<name>.png\"` to `browser_take_screenshot` (a bare file name lands in the working directory itself)") + "; to reload the viewer, call `browser_navigate` with its URL, never `location.reload()` inside `browser_evaluate` (the navigation destroys the evaluation context); and a file the viewer downloads (an export) is saved without any dialog in `.playwright-mcp/downloads/`, where you can read it. Playwright does not manage the downloads of the attached Studio browser, so `page.waitForEvent('download')` never fires there: click, then wait for the file to appear in `.playwright-mcp/downloads/` (poll its listing with a bounded wait, newest file first) and read it. Playwright MCP only reads files inside your working directory: a file to upload with `browser_file_upload` goes in the temporary folder of this conversation.",
+        ? "- Playwright MCP writes its files in the temporary folder of this conversation: a capture (`browser_take_screenshot`, `browser_pdf_save`) named with a relative `filename` is saved there: read it at the path the tool answers"
+        : "- Playwright MCP files live in `.playwright-mcp/` under your working directory: pass `filename:\".playwright-mcp/<name>.png\"` to `browser_take_screenshot` (a bare file name lands in the working directory itself)") + "; to reload the viewer, call `browser_navigate` with its URL, never `location.reload()` inside `browser_evaluate` (the navigation destroys the evaluation context); and a file the viewer downloads (an export) is saved without any dialog in " + playwrightDownloads + ", where you can read it. Playwright does not manage the downloads of the attached Studio browser, so `page.waitForEvent('download')` never fires there: click, then wait for the file to appear in " + playwrightDownloads + " (poll its listing with a bounded wait, newest file first) and read it. Playwright MCP only reads files inside your working directory: a file to upload with `browser_file_upload` goes in the temporary folder of this conversation.",
       AGENT_TEMP_DIR_RULE,
       "- For viewer automation, use the Playwright MCP tools exposed by the managed Codex configuration. Do not run ad hoc shell scripts with `require('playwright')`, and do not launch a separate browser unless explicitly needed.",
       agentBrowser ? STUDIO_AGENT_BROWSER_READY_RULE : (isFlow ? "- Use Playwright only after the capability pack reports that the dev viewer is ready and the managed browser target shows that viewer." : "- Use Playwright only after `mobile-builder-open` reports both `browserDebugPortMatched:true` and `browserControlReady:true`."),
@@ -6475,8 +6478,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return launch;
     }
     var folder = trim(filesDir);
-    return { command: node, args: [script].concat(folder.length ? ["--files-dir", folder] : []).concat(["--", command]).concat(launch.args || []),
-      guarded: true };
+    // the same folder is the output folder of Playwright: an allowed root of its file access whatever its working
+    // directory (the folder of the selected project), where it also saves the downloads of the viewer
+    return { command: node, args: [script].concat(folder.length ? ["--files-dir", folder] : []).concat(["--", command]).concat(launch.args || [])
+      .concat(folder.length ? ["--output-dir", folder] : []), guarded: true };
   }
 
   // Playwright MCP runs this module on each page it drives (--init-page). Attached over CDP,

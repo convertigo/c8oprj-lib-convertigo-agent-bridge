@@ -189,8 +189,11 @@ same context.
   the Studio plugin folder: the guard saves the relative name of a capture
   (`browser_take_screenshot`, `browser_pdf_save`) in that folder, creating its
   subfolders, and leaves an absolute name, a name already in it, one that would leave
-  it, and the other tools alone. The Vibe instructions say so. Codex and the provider
-  runtime have no folder argument.
+  it, and the other tools alone. The same folder is the `--output-dir` of Playwright: an
+  allowed root of its file access, since the agent works in the folder of the selected
+  project (Playwright 0.0.86 refused a named capture outside `<project>/.playwright-mcp`
+  and `<project>`), and where the viewer downloads land (`downloads/`). The Vibe
+  instructions say so. Codex and the provider runtime have no folder argument.
 - A Vibe or Codex agent works in the folder of the selected project
   (`agentWorkingDirectory`, `entry.workDir`: the process, the ACP session, the Codex
   threads, turns and exec run): the engine knows that folder (`projectDirectoryByName`),

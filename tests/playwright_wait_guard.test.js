@@ -283,6 +283,10 @@ test("Vibe, the provider runtime and Codex start Playwright MCP through the guar
   assert.deepEqual(Array.from(vibe.args.slice(3, 5)), ["--", "/usr/bin/node"]);
   assert.deepEqual(Array.from(vibe.args.slice(vibe.args.indexOf("--cdp-endpoint"), vibe.args.indexOf("--cdp-endpoint") + 3)), VIEWER, "the viewer args are kept");
   assert.equal(vibe.args[5], "/ws/agents/vibe/npm/node_modules/@playwright/mcp/cli.js");
+  // the same folder is the output folder of Playwright: an allowed root of its file access when the agent works in the
+  // folder of a selected project, which Playwright refused for a named capture (File access denied ... outside allowed
+  // roots: <project>/.playwright-mcp, <project>)
+  assert.deepEqual(Array.from(vibe.args.slice(-2)), ["--output-dir", files], "--output-dir is the --files-dir");
   let toml = "";
   const savedWrite = sandbox.writeTextFile, savedEnsure = sandbox.ensureDirectory;
   sandbox.writeTextFile = (_file, value) => { toml = String(value); };
@@ -301,6 +305,9 @@ test("Vibe, the provider runtime and Codex start Playwright MCP through the guar
   // gets the working directory of the process, and the folder is in the intent of the server entry
   const inProject = sandbox.vibePlaywrightServer(Object.assign(options(), { cwd: "/ws/RadialClock" }));
   assert.deepEqual(Array.from(inProject.args.slice(0, 3)), [COPY, "--files-dir", "/ws/RadialClock/.agent-tmp/conversation-conv-1"]);
+  assert.deepEqual(Array.from(inProject.args.slice(-2)), ["--output-dir", "/ws/RadialClock/.agent-tmp/conversation-conv-1"]);
+  // without a temporary folder (the guard off, or no conversation), no output folder either
+  assert.equal(Array.from(sandbox.playwrightMcpGuardedLaunch(options(), { command: "/usr/bin/node", args: ["cli.js"] }).args).indexOf("--output-dir"), -1);
   const vibeSource = fs.readFileSync(path.join(root, "js", "agent_bridge_vibe.js"), "utf8");
   const setupCall = vibeSource.slice(vibeSource.indexOf("C8O.agentBridge.vibeSetup({"), vibeSource.indexOf("startupPresenceOnly: true"));
   assert.match(setupCall, /\n\s*cwd: options\.cwd,\n/);
