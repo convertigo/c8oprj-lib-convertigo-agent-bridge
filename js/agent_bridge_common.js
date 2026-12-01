@@ -8278,6 +8278,37 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return filePath(file);
   }
 
+  // The projects folder of the engine (Engine.PROJECTS_PATH, the Eclipse workspace of a Studio), or "".
+  function engineProjectsPath() {
+    try {
+      var path = trim(Packages.com.twinsoft.convertigo.engine.Engine.PROJECTS_PATH);
+      if (path.length && new File(path).isDirectory()) {
+        return filePath(new File(path));
+      }
+    } catch (_ignoreProjectsPath) {}
+    return "";
+  }
+
+  // The folder an agent process works in: the folder of the selected project (projectDirectoryByName: the engine knows
+  // it, a project imported from Git included, whose place Eclipse records in
+  // .metadata/.plugins/org.eclipse.core.resources/.projects/<name>/.location), else the projects folder of the engine.
+  // A folder the caller gives, other than the workspace root, is kept. The workspace root (the Studio's own folder)
+  // stays the base of the agent's temporary folders (entry.cwd).
+  function agentWorkingDirectory(options, workspaceRoot) {
+    options = options || {};
+    var given = normalizeDirectory(options.cwd, workspaceRoot, workspaceRoot);
+    if (trim(options.cwd).length && given !== normalizeDirectory("", workspaceRoot, workspaceRoot)) {
+      return given;
+    }
+    var project = resolveProjectIdOption(options);
+    var dir = project.length ? projectDirectoryByName(project) : null;
+    if (dir !== null && dir.isDirectory()) {
+      return filePath(dir);
+    }
+    var projects = engineProjectsPath();
+    return projects.length ? projects : given;
+  }
+
   function normalizeScope(value) {
     var scope = trim(value).toLowerCase();
     if (!scope.length) {
@@ -17229,7 +17260,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     startupMark("process/guard");
     entry.guarded = guard.guarded === true;
     var pb = new ProcessBuilder(toJavaList(guard.command));
-    pb.directory(new File(entry.cwd));
+    // the folder the agent works in (agentWorkingDirectory), when its start set one
+    pb.directory(new File(entry.workDir || entry.cwd));
     (entry.unsetEnv || []).forEach(function (name) { pb.environment().remove(String(name)); });
     envObjectToMap(pb.environment(), env);
     applyEngineProxyEnvironment(pb.environment(), agentProxyTargetUrl(entry.provider, env));

@@ -828,6 +828,8 @@
     var noCode = normalizeSkillProfile(options) === "nocode";
     var ttlMillis = intValue(options.ttlSeconds, noCode ? NOCODE_TTL_SECONDS : DEFAULT_TTL_SECONDS, 30, 86400) * 1000;
     var entry = createEntry(handle, "vibe", "acp", command, cwd, env, ttlMillis, setup.setup.home, credentials, requestedModel || setup.setup.model);
+    // the agent works in the folder of its project; a No Code session in its own folder
+    entry.workDir = noCodeSandbox !== null ? cwd : agentWorkingDirectory(options, setup.setup.workspaceRoot);
     // a settings probe (discoverVibeSettings) closes at once and does not count toward the user's limit
     entry.ownerKey = boolValue(options.settingsProbe, false) ? "" : trim(options.userId);
     entry.noCode = noCode;
@@ -884,6 +886,7 @@
         handle: handle,
         command: command,
         cwd: cwd,
+        workDir: entry.workDir,
         envKeys: envKeys(env),
         vibeHome: vibeHome,
         model: setup.setup.model,
@@ -935,7 +938,7 @@
         try {
           var loaded = acpRequest(entry, "session/load", {
             sessionId: previousSessionId,
-            cwd: cwd,
+            cwd: entry.workDir,
             mcpServers: buildMcpServers(mcpEndpoint, options)
           }, timeoutMs);
           entry.session = loaded || {};
@@ -957,7 +960,7 @@
       if (entry.session === null) {
         entry.phase = "session/new";
         entry.session = acpRequest(entry, "session/new", {
-          cwd: cwd,
+          cwd: entry.workDir,
           mcpServers: buildMcpServers(mcpEndpoint, options)
         }, timeoutMs);
       }

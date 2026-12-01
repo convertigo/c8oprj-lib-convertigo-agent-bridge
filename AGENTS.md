@@ -191,6 +191,17 @@ same context.
   subfolders, and leaves an absolute name, a name already in it, one that would leave
   it, and the other tools alone. The Vibe instructions say so. Codex and the provider
   runtime have no folder argument.
+- A Vibe or Codex agent works in the folder of the selected project
+  (`agentWorkingDirectory`, `entry.workDir`: the process, the ACP session, the Codex
+  threads, turns and exec run): the engine knows that folder (`projectDirectoryByName`),
+  a project imported from Git included, which is not under the workspace (Eclipse
+  records its place in `.metadata/.plugins/org.eclipse.core.resources/.projects/<name>/.location`).
+  Without a selected project, the projects folder of the engine (`Engine.PROJECTS_PATH`).
+  A folder the caller gives, other than the workspace root, is kept (a No Code session
+  works in its own). The workspace root stays `entry.cwd`, the base of the temporary
+  folders below. Claude keeps the workspace root: its sessions are stored by working
+  directory, and `--resume` of an existing conversation needs the same one. Run
+  `node --test tests/agent_working_directory.test.js`.
 - Each conversation has a temporary folder for the agent's payloads, scripts and
   notes: `<cwd>/.agent-tmp/<conversation>` (`<session folder>/.agent-tmp` for a
   No Code Vibe session, inside what its sandbox writes). The start of each
