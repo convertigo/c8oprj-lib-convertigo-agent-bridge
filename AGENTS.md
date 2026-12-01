@@ -183,7 +183,8 @@ same context.
   `node --test tests/playwright_wait_guard.test.js`.
 - A Vibe conversation's Playwright server gets `--files-dir <the temporary folder of
   the conversation>` before the `--` of the guard (`vibePlaywrightFilesDir`, the
-  folder `agentTempDir` gives its turns). Playwright MCP resolves a relative
+  folder `agentTempDir` gives its turns: the start passes its working directory to
+  `vibeSetup`, and the folder is in the config intent). Playwright MCP resolves a relative
   `filename` against the working directory, and a screenshot landed at the root of
   the Studio plugin folder: the guard saves the relative name of a capture
   (`browser_take_screenshot`, `browser_pdf_save`) in that folder, creating its

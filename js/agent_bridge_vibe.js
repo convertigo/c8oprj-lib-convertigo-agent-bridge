@@ -136,6 +136,8 @@
         // home written before the guard (or with another revision of it) is written again once.
         if (expectedPlaywright !== null && expectedPlaywright.guarded === true) {
           intentFields.playwrightGuard = PLAYWRIGHT_MCP_GUARD_REVISION;
+          // its --files-dir: another working directory writes the server entry again
+          intentFields.playwrightFilesDir = vibePlaywrightFilesDir(options);
         }
         var expectedIntent = vibeConfigIntent(intentFields);
         var recordedIntent = readVibeConfigIntent(setup.vibeHome);
@@ -705,6 +707,8 @@
       llmGatewayThinking: options.llmGatewayThinking,
       workspaceRoot: options.workspaceRoot,
       installDir: options.installDir,
+      // the working directory of the process: the temporary folder of the conversation, where Playwright saves a capture
+      cwd: options.cwd,
       vibeHome: options.vibeHome,
       vibeHomeScope: options.vibeHomeScope || options.homeScope || options.scope,
       userId: options.userId,

@@ -10778,6 +10778,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     playwrightDisabledTools: true,
     playwrightEndpoint: true,
     playwrightGuard: true,
+    playwrightFilesDir: true,
     revealMode: true,
     viewerDebugPort: true,
     conversationId: true,

@@ -297,6 +297,15 @@ test("Vibe, the provider runtime and Codex start Playwright MCP through the guar
   assert.equal(sandbox.VIBE_CONFIG_MCP_INTENT_KEYS.playwrightGuard, true, "a guard change rewrites the playwright entry and prunes its descriptor cache");
   assert.match(fs.readFileSync(path.join(root, "js", "agent_bridge_vibe.js"), "utf8"),
     /if \(expectedPlaywright !== null && expectedPlaywright\.guarded === true\) \{\n\s*intentFields\.playwrightGuard = PLAYWRIGHT_MCP_GUARD_REVISION;/);
+  // a process started in a project folder: its captures go to the temporary folder its turns name there, so the setup
+  // gets the working directory of the process, and the folder is in the intent of the server entry
+  const inProject = sandbox.vibePlaywrightServer(Object.assign(options(), { cwd: "/ws/RadialClock" }));
+  assert.deepEqual(Array.from(inProject.args.slice(0, 3)), [COPY, "--files-dir", "/ws/RadialClock/.agent-tmp/conversation-conv-1"]);
+  const vibeSource = fs.readFileSync(path.join(root, "js", "agent_bridge_vibe.js"), "utf8");
+  const setupCall = vibeSource.slice(vibeSource.indexOf("C8O.agentBridge.vibeSetup({"), vibeSource.indexOf("startupPresenceOnly: true"));
+  assert.match(setupCall, /\n\s*cwd: options\.cwd,\n/);
+  assert.match(vibeSource, /intentFields\.playwrightFilesDir = vibePlaywrightFilesDir\(options\);/);
+  assert.equal(sandbox.VIBE_CONFIG_MCP_INTENT_KEYS.playwrightFilesDir, true, "another folder rewrites the playwright entry and prunes its descriptor cache");
 
   // the provider runtime: the playwright server of convertigo-mcp.json
   const claude = sandbox.claudePlaywrightServer(options());
