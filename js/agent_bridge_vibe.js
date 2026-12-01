@@ -733,6 +733,8 @@
       skillProfile: options.skillProfile,
       assistantContext: options.assistantContext,
       editProfile: options.editProfile,
+      // the reveal mode of the conversation: the headers of its config.toml and of c8o.json (a change restarts Vibe)
+      agentRevealMode: revealModeEnabled(options, null),
       viewerDebugPort: options.viewerDebugPort,
       browserDebugUrl: options.browserDebugUrl,
       browserDevToolsJsonUrl: options.browserDevToolsJsonUrl,

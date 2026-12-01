@@ -4464,6 +4464,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         headers["X-Convertigo-Conversation-Id"] = mcpConversationId(options);
       }
     }
+    // c8o sync then shows a saved page in the Studio tree, as the Flow MCP server did
+    if (revealModeEnabled(options, null)) {
+      headers["X-Convertigo-Reveal-Mode"] = "true";
+    }
     return headers;
   }
 

@@ -175,6 +175,14 @@ test("c8o.json: the Flow endpoint, the headers of the conversation and its proje
   assert.deepEqual(JSON.parse(flowCliConfig(LEGACY, {})).headers, {});
 });
 
+test("c8o.json carries the reveal mode of the conversation, which its Vibe start passes to the setup", () => {
+  assert.equal(JSON.parse(flowCliConfig(LEGACY, { agentRevealMode: true })).headers["X-Convertigo-Reveal-Mode"], "true");
+  assert.equal(JSON.parse(flowCliConfig(LEGACY, { agentRevealMode: false })).headers["X-Convertigo-Reveal-Mode"], undefined);
+  const vibe = fs.readFileSync(path.join(root, "js/agent_bridge_vibe.js"), "utf8");
+  const setup = vibe.slice(vibe.indexOf("C8O.agentBridge.vibeSetup({"), vibe.indexOf("startupPresenceOnly: true"));
+  assert.match(setup, /agentRevealMode: revealModeEnabled\(options, null\)/);
+});
+
 test("the home gets c8o, its skill and its section, and loses them when the conversation has the Flow MCP server", () => {
   withCli(true, (tmp) => {
     const home = path.join(tmp, "home");

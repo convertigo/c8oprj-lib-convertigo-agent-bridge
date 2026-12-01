@@ -255,7 +255,7 @@ same context.
   permissions, its three skills and its routing section. The intent records
   `flowCli`, so leaving or getting c8o writes config.toml again.
 - `syncVibeFlowCli` (before `syncVibeFlowPack`) writes `c8o.json` (the Flow MCP
-  url, the conversation and viewer headers, the conversation's project), the
+  url, the conversation, viewer and reveal headers, the conversation's project), the
   `bin/c8o` and `bin/c8o.cmd` launchers (the Node and the script by absolute
   path), the `convertigo-flow-cli` skill in `enabled_skills`, and the section
   `## Convertigo Flow by the c8o command` of AGENTS.md; for any other
