@@ -264,10 +264,13 @@ same context.
   reads `CONVERTIGO_MCP_TOKEN` of the process, renewed with it.
 - A `flow` conversation (a Flow primary project, or an explicit Flow request) with
   c8o is no facade (`vibeFlowFacade` answers false): its home keeps the
-  `Convertigo` server for the MCP probe of a turn and the Convertigo tools a Flow
-  project needs, gets the Flow section of AGENTS.md (no Legacy authoring) and
-  leaves the `convertigo-vibe-generalist` skill out of `enabled_skills` (back in
-  a generalist conversation). Without c8o it keeps its facade.
+  `Convertigo` server declared (the home, its reuse and the MCP probe of a turn
+  stay those of a Studio home) but offers none of its tools: the top-level
+  `disabled_tools` of config.toml has `Convertigo_*` (`mergeVibeFlowCliHiddenTools`),
+  and c8o reaches the Convertigo tools the Flow MCP relays, as the facade did. It
+  gets the Flow section of AGENTS.md (no Legacy authoring) and leaves the
+  `convertigo-vibe-generalist` skill out of `enabled_skills`; a generalist
+  conversation gets the tools and the skill back. Without c8o it keeps its facade.
 - No Code, a read-only Studio and the edit profiles keep their homes. `FLOW_CLI_PROVIDERS` names the agents that get
   c8o (Vibe); the home files are the same for Codex and Claude.
   `-Dconvertigo.agent.flowCli=false` keeps the Flow MCP server everywhere.

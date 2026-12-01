@@ -2952,7 +2952,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // needs come through its relay (LEGACY_RELAY_TOOLS of lib_flow_mcp). Vibe homes are scoped to their conversation,
   // so this changes no other conversation; a Codex home is shared by the user's conversations and keeps both servers.
   // With Flow by c8o (flowCliMode), a `flow` conversation is no facade: c8o replaces `convertigo-flow`, and the
-  // `Convertigo` server stays for the checks of the session (the MCP probe before a turn).
+  // `Convertigo` server stays declared, its tools hidden from the model (VIBE_FLOW_CLI_HIDDEN_TOOLS): c8o reaches the ones
+  // a Flow project needs through the relay of the Flow MCP, as the facade did.
   function vibeFlowFacade(endpoint, options) {
     return normalizeSkillProfile(options || {}) === "flow" && vibeFlowMcpEndpoint(endpoint, options).length > 0
       && !flowCliMode("vibe", endpoint, options);
@@ -4503,7 +4504,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       FLOW_CLI_HEADING,
       "",
       "This conversation builds with Convertigo Flow through the `c8o` command on the project files: use the `" + FLOW_CLI_SKILL_SLUG + "` skill (`c8o help`, then `c8o guide sources`). This home has no Flow MCP server.",
-      "The `Convertigo` MCP server stays for the checks of the session and the Convertigo tools a Flow project needs; `c8o <tool>` reaches them too. Legacy Convertigo or NGX authoring is not available in this conversation: if the user asks for it, say so instead of working around it.",
+      "The Convertigo tools a Flow project needs (`project-save`, `log-view`, `scheduler-*`, `requestable-execute`, `project-list`, `marketplace-*`, read-only `databaseobject-*`) are `c8o <tool>` commands: `c8o tools` lists them. Legacy Convertigo or NGX authoring is not available in this conversation: if the user asks for it, say so instead of working around it.",
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
@@ -4574,6 +4575,35 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       : next.substring(0, skillsMatch.index) + "enabled_skills = " + tomlArray(wanted) + next.substring(skillsMatch.index + skillsMatch[0].length);
   }
 
+  // The tools of the `Convertigo` server a `flow` conversation with c8o does not offer the model: all of them (Vibe names
+  // an MCP tool <server>_<tool>). The facade offered only the Convertigo tools its Flow MCP relays (LEGACY_RELAY_TOOLS of
+  // lib_flow_mcp); c8o reaches the same relay. The server stays declared: the home, its reuse and the probe of each turn
+  // are those of a Studio home.
+  var VIBE_FLOW_CLI_HIDDEN_TOOLS = "Convertigo_*";
+
+  // The top-level disabled_tools of config.toml with VIBE_FLOW_CLI_HIDDEN_TOOLS, or without it (never the disabled_tools
+  // of a server table, which only come after the first table).
+  function mergeVibeFlowCliHiddenTools(text, hidden) {
+    var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    var tableAt = source.search(/^\[/m);
+    var head = tableAt < 0 ? source : source.substring(0, tableAt);
+    var match = /^disabled_tools\s*=\s*\[([^\]]*)\]\n?/m.exec(head);
+    var current = match === null ? [] : tomlStringArrayValues(match[1]);
+    var wanted = current.filter(function (name) { return name !== VIBE_FLOW_CLI_HIDDEN_TOOLS; });
+    if (hidden === true) {
+      wanted.push(VIBE_FLOW_CLI_HIDDEN_TOOLS);
+    }
+    if (wanted.join("\n") === current.join("\n")) {
+      return source;
+    }
+    var line = wanted.length ? "disabled_tools = " + tomlArray(wanted) + "\n" : "";
+    if (match !== null) {
+      return source.substring(0, match.index) + line + source.substring(match.index + match[0].length);
+    }
+    // a new key: after the other top-level keys, before the first table
+    return tableAt < 0 ? source.replace(/\n*$/, "\n") + line : head.replace(/\n*$/, "\n") + line + "\n" + source.substring(tableAt);
+  }
+
   // The c8o files of a home (flowCliMode), or their removal when the conversation has the Flow MCP server.
   function syncVibeFlowCli(options, vibeHome, mcpEndpoint, report) {
     options = options || {};
@@ -4618,8 +4648,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
         var config = String(readTextFile(configFile));
-        var mergedConfig = mergeVibeFlowCliSkills(config, enabled, flowConversation,
-          new File(new File(vibeHome, "skills"), VIBE_LEGACY_SKILL_SLUG).isDirectory());
+        var mergedConfig = mergeVibeFlowCliHiddenTools(mergeVibeFlowCliSkills(config, enabled, flowConversation,
+          new File(new File(vibeHome, "skills"), VIBE_LEGACY_SKILL_SLUG).isDirectory()), flowConversation);
         if (mergedConfig !== config.replace(/\r\n?/g, "\n")) {
           writeTextFile(configFile, mergedConfig);
           report.generated.push("config.toml (" + (enabled ? "c8o skill" : "c8o skill removed") + ")");

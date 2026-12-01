@@ -219,26 +219,40 @@ test("the home gets c8o, its skill and its section, and loses them when the conv
   });
 });
 
-test("a `flow` conversation with c8o: the Convertigo server for its checks, c8o, the Flow section and no Legacy skill", () => {
+// The facade offered a `flow` conversation only the Convertigo tools its Flow MCP relays: with c8o, the `Convertigo`
+// server stays declared (the home, its reuse, the probe of each turn) but none of its tools is offered; c8o reaches the
+// relayed ones.
+test("a `flow` conversation with c8o: the Convertigo server declared with its tools hidden, c8o, the Flow section and no Legacy skill", () => {
   withCli(true, (tmp) => {
-    // config.toml: `Convertigo` stays (the MCP probe of a turn), no `convertigo-flow`
+    // config.toml: `Convertigo` stays, no `convertigo-flow`
     assert.deepEqual(serverNames(vibeConfig(LEGACY, { agentProfile: "flow" })), ["Convertigo"]);
     const home = path.join(tmp, "home");
+    const config = () => fs.readFileSync(path.join(home, "config.toml"), "utf8");
+    const playwright = '[[mcp_servers]]\nname = "playwright"\ndisabled_tools = [\n    "browser_run_code_unsafe",\n]\n';
     fs.mkdirSync(path.join(home, "skills/convertigo-vibe-generalist"), { recursive: true });
-    fs.writeFileSync(path.join(home, "config.toml"), 'enabled_skills = ["convertigo-vibe-generalist"]\n\n[[mcp_servers]]\nname = "Convertigo"\n');
+    fs.writeFileSync(path.join(home, "config.toml"), 'enabled_skills = ["convertigo-vibe-generalist"]\n\n[[mcp_servers]]\nname = "Convertigo"\n\n' + playwright);
     fs.writeFileSync(path.join(home, "AGENTS.md"), "# Convertigo Vibe Workspace\n\n## After a context compaction (Convertigo)\n\n- Reload.\n");
     let report = syncVibeFlowCli({ agentProfile: "flow" }, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
     assert.equal(report.ok, true, report.error);
     assert.equal(report.flowCli, true);
-    assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-flow-cli"\]/);
+    assert.equal(config(), 'enabled_skills = ["convertigo-flow-cli"]\ndisabled_tools = ["Convertigo_*"]\n\n[[mcp_servers]]\nname = "Convertigo"\n\n' + playwright);
     const agents = fs.readFileSync(path.join(home, "AGENTS.md"), "utf8");
     assert.match(agents, /This conversation builds with Convertigo Flow through the `c8o` command/);
+    assert.match(agents, /are `c8o <tool>` commands: `c8o tools` lists them/);
     assert.match(agents, /Legacy Convertigo or NGX authoring is not available in this conversation/);
     assert.equal(agents.indexOf("Route once before authoring"), -1);
-    // the same home in a generalist conversation: the Legacy skill and the routing section come back
+    // as Vibe writes the file back: the list on several lines, read and kept as it is
+    fs.writeFileSync(path.join(home, "config.toml"), config().replace('disabled_tools = ["Convertigo_*"]', 'disabled_tools = [\n    "Convertigo_*",\n]'));
+    const rewritten = config();
+    syncVibeFlowCli({ agentProfile: "flow" }, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
+    assert.equal(config(), rewritten);
+    // the same home in a generalist conversation: the Convertigo tools, the Legacy skill and the routing section come back
     report = syncVibeFlowCli({}, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
-    assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-vibe-generalist", "convertigo-flow-cli"\]/);
+    assert.equal(config(), 'enabled_skills = ["convertigo-vibe-generalist", "convertigo-flow-cli"]\n\n[[mcp_servers]]\nname = "Convertigo"\n\n' + playwright);
     assert.match(fs.readFileSync(path.join(home, "AGENTS.md"), "utf8"), /Route once before authoring/);
+    // another top-level entry of the list is kept
+    assert.equal(mergeVibeFlowCliHiddenTools('disabled_tools = ["write_file", "Convertigo_*"]\n[x]\n', false), 'disabled_tools = ["write_file"]\n[x]\n');
+    assert.equal(mergeVibeFlowCliHiddenTools('a = 1\n', true), 'a = 1\ndisabled_tools = ["Convertigo_*"]\n');
   });
   // without c8o, a `flow` conversation keeps its facade: `convertigo-flow` only
   withCli(false, () => assert.deepEqual(serverNames(vibeConfig(LEGACY, { agentProfile: "flow" })), ["convertigo-flow"]));
