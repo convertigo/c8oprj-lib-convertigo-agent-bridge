@@ -92,12 +92,12 @@ process.stdin.on("data", (chunk) => {
 process.stdin.on("end", () => process.exit(0));
 `;
 
-function startGuard(t) {
+function startGuard(t, guardArgs = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "playwright-guard-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const server = path.join(dir, "server.cjs");
   fs.writeFileSync(server, FAKE_SERVER);
-  const child = spawn(process.execPath, [GUARD, "--", process.execPath, server], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [GUARD].concat(guardArgs, ["--", process.execPath, server]), { stdio: ["pipe", "pipe", "pipe"] });
   const out = { stdout: "", stderr: "", lines: [] };
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
@@ -110,6 +110,52 @@ function startGuard(t) {
 }
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// --- Captures: with --files-dir, a capture named with a relative file name goes to the temporary folder of the
+// conversation, not to the working directory (Tigo test of 30/11: radialclock-date.png at the root of the Studio
+// plugin folder) ---
+
+test("captures: a relative file name goes to the folder; absolute, inside it or leaving it, it is left alone", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "guard-captures-unit-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const folder = path.join(cwd, ".agent-tmp", "conversation-x");
+  for (const name of ["browser_take_screenshot", "mcp__playwright__browser_take_screenshot", "playwright.browser_pdf_save"]) {
+    assert.equal(sentArgs(guard.rewriteClientLine(call(name, { filename: "clock.png", type: "png" }), folder, cwd)).filename,
+      path.join(folder, "clock.png"), name);
+  }
+  assert.equal(sentArgs(guard.rewriteClientLine(call("browser_take_screenshot", { filename: ".playwright-mcp/a.png" }), folder, cwd)).filename,
+    path.join(folder, ".playwright-mcp", "a.png"), "a relative folder is kept under it");
+  assert.ok(fs.existsSync(path.join(folder, ".playwright-mcp")), "the folder of the capture is created");
+  for (const filename of ["/abs/clock.png", "../clock.png", "../../etc/x.png", ".agent-tmp/conversation-x/clock.png", "", 3]) {
+    const line = call("browser_take_screenshot", { filename });
+    assert.equal(guard.rewriteClientLine(line, folder, cwd), line, String(filename));
+  }
+  // the other tools that take a filename read or write files the agent names: left alone, and nothing without a folder
+  for (const name of ["browser_snapshot", "browser_run_code", "browser_console_messages", "browser_take_screenshot_x"]) {
+    const line = call(name, { filename: "out.md" });
+    assert.equal(guard.rewriteClientLine(line, folder, cwd), line, name);
+  }
+  const screenshot = call("browser_take_screenshot", { filename: "clock.png" });
+  assert.equal(guard.rewriteClientLine(screenshot), screenshot, "without --files-dir");
+  assert.equal(guard.rewriteClientLine(screenshot, "", cwd), screenshot);
+  // the wait is still guarded with a folder
+  assert.equal(sentArgs(guard.rewriteClientLine(call("browser_wait_for", { time: 2500 }), folder, cwd)).time, 2.5);
+});
+
+test("the proxy process with --files-dir: the screenshot name the server gets is in the folder", async (t) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "guard-captures-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const { child, out, exited } = startGuard(t, ["--files-dir", folder]);
+  const navigate = call("browser_navigate", { url: "http://127.0.0.1/" }, 2);
+  child.stdin.write(call("browser_take_screenshot", { filename: "radialclock-svg.png" }, 1) + "\n");
+  child.stdin.write(navigate + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "exit", params: { code: 0 } }) + "\n");
+  await exited;
+  const byId = Object.fromEntries(out.lines.map((line) => [line.id, line]));
+  assert.equal(byId[1].result.echo.arguments.filename, path.join(folder, "radialclock-svg.png"));
+  assert.equal(byId[2].result.raw, navigate, "the other calls go through byte for byte");
+  assert.match(out.stderr, /browser_take_screenshot filename radialclock-svg\.png -> /);
+});
 
 test("the proxy process: rewrites the wait, passes the rest through, keeps stderr and the exit code", async (t) => {
   const { child, out, exited } = startGuard(t);
@@ -212,6 +258,7 @@ function wired(t, overrides = {}) {
   stub("nodeRuntimeSearchPath", () => "");
   stub("applyManagedMcpEnvironment", () => {});
   stub("resolvePlaywrightMcpCdpEndpoint", () => "http://127.0.0.1:45678");
+  stub("stableId", (prefix, value) => prefix + "-" + value);
   t.after(() => { for (const name of Object.keys(saved)) sandbox[name] = saved[name]; });
   return copies;
 }
@@ -229,8 +276,17 @@ test("Vibe, the provider runtime and Codex start Playwright MCP through the guar
   const vibe = sandbox.vibePlaywrightServer(options());
   assert.equal(vibe.command, "/usr/bin/node");
   assert.equal(vibe.guarded, true);
-  guarded(vibe.args, "/usr/bin/node");
-  assert.equal(vibe.args[3], "/ws/agents/vibe/npm/node_modules/@playwright/mcp/cli.js");
+  // the captures of the conversation go to its temporary folder, the one its turns name
+  const files = sandbox.agentTempDir("/ws", "conv-1", false);
+  assert.equal(files, "/ws/.agent-tmp/conversation-conv-1");
+  assert.deepEqual(Array.from(vibe.args.slice(0, 3)), [COPY, "--files-dir", files]);
+  assert.deepEqual(Array.from(vibe.args.slice(3, 5)), ["--", "/usr/bin/node"]);
+  assert.deepEqual(Array.from(vibe.args.slice(vibe.args.indexOf("--cdp-endpoint"), vibe.args.indexOf("--cdp-endpoint") + 3)), VIEWER, "the viewer args are kept");
+  assert.equal(vibe.args[5], "/ws/agents/vibe/npm/node_modules/@playwright/mcp/cli.js");
+  // the same folder is the output folder of Playwright: an allowed root of its file access when the agent works in the
+  // folder of a selected project, which Playwright refused for a named capture (File access denied ... outside allowed
+  // roots: <project>/.playwright-mcp, <project>)
+  assert.deepEqual(Array.from(vibe.args.slice(-2)), ["--output-dir", files], "--output-dir is the --files-dir");
   let toml = "";
   const savedWrite = sandbox.writeTextFile, savedEnsure = sandbox.ensureDirectory;
   sandbox.writeTextFile = (_file, value) => { toml = String(value); };
@@ -241,10 +297,22 @@ test("Vibe, the provider runtime and Codex start Playwright MCP through the guar
     sandbox.writeTextFile = savedWrite;
     sandbox.ensureDirectory = savedEnsure;
   }
-  assert.match(toml, /name = "playwright"\ntransport = "stdio"\n[^[]*command = \[\s*"\/usr\/bin\/node",?\s*\]\nargs = \[\s*"\/ws\/agents\/guard\/playwright-mcp-guard\.cjs",\s*"--",\s*"\/usr\/bin\/node",/);
+  assert.match(toml, /name = "playwright"\ntransport = "stdio"\n[^[]*command = \[\s*"\/usr\/bin\/node",?\s*\]\nargs = \[\s*"\/ws\/agents\/guard\/playwright-mcp-guard\.cjs",\s*"--files-dir",\s*"\/ws\/\.agent-tmp\/conversation-[^"]+",\s*"--",\s*"\/usr\/bin\/node",/);
   assert.equal(sandbox.VIBE_CONFIG_MCP_INTENT_KEYS.playwrightGuard, true, "a guard change rewrites the playwright entry and prunes its descriptor cache");
   assert.match(fs.readFileSync(path.join(root, "js", "agent_bridge_vibe.js"), "utf8"),
     /if \(expectedPlaywright !== null && expectedPlaywright\.guarded === true\) \{\n\s*intentFields\.playwrightGuard = PLAYWRIGHT_MCP_GUARD_REVISION;/);
+  // a process started in a project folder: its captures go to the temporary folder its turns name there, so the setup
+  // gets the working directory of the process, and the folder is in the intent of the server entry
+  const inProject = sandbox.vibePlaywrightServer(Object.assign(options(), { cwd: "/ws/RadialClock" }));
+  assert.deepEqual(Array.from(inProject.args.slice(0, 3)), [COPY, "--files-dir", "/ws/RadialClock/.agent-tmp/conversation-conv-1"]);
+  assert.deepEqual(Array.from(inProject.args.slice(-2)), ["--output-dir", "/ws/RadialClock/.agent-tmp/conversation-conv-1"]);
+  // without a temporary folder (the guard off, or no conversation), no output folder either
+  assert.equal(Array.from(sandbox.playwrightMcpGuardedLaunch(options(), { command: "/usr/bin/node", args: ["cli.js"] }).args).indexOf("--output-dir"), -1);
+  const vibeSource = fs.readFileSync(path.join(root, "js", "agent_bridge_vibe.js"), "utf8");
+  const setupCall = vibeSource.slice(vibeSource.indexOf("C8O.agentBridge.vibeSetup({"), vibeSource.indexOf("startupPresenceOnly: true"));
+  assert.match(setupCall, /\n\s*cwd: options\.cwd,\n/);
+  assert.match(vibeSource, /intentFields\.playwrightFilesDir = vibePlaywrightFilesDir\(options\);/);
+  assert.equal(sandbox.VIBE_CONFIG_MCP_INTENT_KEYS.playwrightFilesDir, true, "another folder rewrites the playwright entry and prunes its descriptor cache");
 
   // the provider runtime: the playwright server of convertigo-mcp.json
   const claude = sandbox.claudePlaywrightServer(options());

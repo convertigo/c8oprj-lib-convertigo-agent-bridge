@@ -151,6 +151,8 @@ test("each runtime launches its Playwright MCP on the agent browser", () => {
   stub("codexPlaywrightMcpCommand", () => "npx");
   stub("nodeRuntimeSearchPath", () => "");
   stub("applyManagedMcpEnvironment", () => {});
+  // the folder of the captures of a Vibe conversation (vibePlaywrightFilesDir) names it with stableId (java.util.UUID)
+  stub("stableId", (prefix, value) => prefix + "-" + value);
   try {
     // Array.from: an array of the sandbox realm never deep-equals one of this realm.
     const cdpArgs = (args) => Array.from(args.slice(args.indexOf("--cdp-endpoint"), args.indexOf("--cdp-endpoint") + 3));

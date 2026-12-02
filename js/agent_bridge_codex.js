@@ -944,7 +944,7 @@
       entry.codexStudioReadOnly = true;
     }
     var params = {
-      cwd: entry.cwd,
+      cwd: entry.workDir || entry.cwd,
       approvalPolicy: codexApprovalPolicy(options),
       approvalsReviewer: "user",
       sandbox: readOnly ? "read-only" : codexSandboxMode(options),
@@ -968,7 +968,7 @@
         text: promptText,
         text_elements: []
       }],
-      cwd: entry.cwd,
+      cwd: entry.workDir || entry.cwd,
       approvalPolicy: codexApprovalPolicy(options)
     };
     var readOnly = studioReadOnlyProfile(entry.skillProfile);
@@ -2367,7 +2367,7 @@
     }
     command.push("--skip-git-repo-check");
     command.push("-C");
-    command.push(entry.cwd);
+    command.push(entry.workDir || entry.cwd);
     command.push("-");
     return command;
   }
@@ -2551,6 +2551,8 @@
     var protocol = runtimeMode === "exec" ? "codex-jsonl" : "codex-app-server";
     var entry = createEntry(handle, "codex", protocol, [], cwd, env, ttlMillis, setup.setup.home, credentials, options.model || options.agentModel);
     entry.workspaceRoot = setup.setup.workspaceRoot;
+    // the agent works in the folder of its project (its threads and turns, the exec run)
+    entry.workDir = agentWorkingDirectory(options, setup.setup.workspaceRoot);
     var pidFile = protocol === "codex-app-server" ? codexPidFile(setup.setup.workspaceRoot, handle) : null;
     entry.pidFile = pidFile === null ? "" : filePath(pidFile);
     entry.agentProfile = trim(options.agentProfile || options.skillProfile || options.assistantContext || options.profile);

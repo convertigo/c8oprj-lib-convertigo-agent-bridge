@@ -181,6 +181,40 @@ same context.
   records `playwrightGuard` (`PLAYWRIGHT_MCP_GUARD_REVISION`) in its intent; bump it
   when the proxy changes. No Code homes have no Playwright server. Run
   `node --test tests/playwright_wait_guard.test.js`.
+- A Vibe conversation's Playwright server gets `--files-dir <the temporary folder of
+  the conversation>` before the `--` of the guard (`vibePlaywrightFilesDir`, the
+  folder `agentTempDir` gives its turns: the start passes its working directory to
+  `vibeSetup`, and the folder is in the config intent). Playwright MCP resolves a relative
+  `filename` against the working directory, and a screenshot landed at the root of
+  the Studio plugin folder: the guard saves the relative name of a capture
+  (`browser_take_screenshot`, `browser_pdf_save`) in that folder, creating its
+  subfolders, and leaves an absolute name, a name already in it, one that would leave
+  it, and the other tools alone. The same folder is the `--output-dir` of Playwright: an
+  allowed root of its file access, since the agent works in the folder of the selected
+  project (Playwright 0.0.86 refused a named capture outside `<project>/.playwright-mcp`
+  and `<project>`), and where the viewer downloads land (`downloads/`). The Vibe
+  instructions say so. Codex and the provider runtime have no folder argument.
+- Vibe keeps the tools of its MCP servers behind `search_tool_functions`, a model
+  request of several seconds each time (two before the first browser proof of a
+  frontend on Windows). The Vibe instructions name the Playwright tools as
+  `run_typescript` calls them, `tools.mcp_playwright.browser_navigate({ url })` and the
+  others (`VIBE_PLAYWRIGHT_TOOLS_RULE`), so that no search is needed, as for the rows
+  of a No Code application (`noCodeRowsRule`). A Studio Vibe home takes its AGENTS.md
+  from the Convertigo MCP project (`_setupVibe`): the rule is in the sections the Bridge
+  writes there (`vibeFlowCliFlowSection`, `vibeFlowCliSection`, `vibeFlowFacadeAgents`)
+  and in `agentSkillInstructions`. The other providers keep their names.
+  Run `node tests/vibe_playwright_tool_names.test.js`.
+- A Vibe or Codex agent works in the folder of the selected project
+  (`agentWorkingDirectory`, `entry.workDir`: the process, the ACP session, the Codex
+  threads, turns and exec run): the engine knows that folder (`projectDirectoryByName`),
+  a project imported from Git included, which is not under the workspace (Eclipse
+  records its place in `.metadata/.plugins/org.eclipse.core.resources/.projects/<name>/.location`).
+  Without a selected project, the projects folder of the engine (`Engine.PROJECTS_PATH`).
+  A folder the caller gives, other than the workspace root, is kept (a No Code session
+  works in its own). The workspace root stays `entry.cwd`, the base of the temporary
+  folders below. Claude keeps the workspace root: its sessions are stored by working
+  directory, and `--resume` of an existing conversation needs the same one. Run
+  `node --test tests/agent_working_directory.test.js`.
 - Each conversation has a temporary folder for the agent's payloads, scripts and
   notes: `<cwd>/.agent-tmp/<conversation>` (`<session folder>/.agent-tmp` for a
   No Code Vibe session, inside what its sandbox writes). The start of each
@@ -220,7 +254,8 @@ same context.
   `X-Convertigo-No-Log`, `X-Convertigo-Reveal-Mode` and
   `X-Convertigo-Guidance-Version` on the session `Convertigo` server: the ones
   of config.toml never reached the engine.
-- One MCP facade for a Flow conversation (`vibeFlowFacade`): when the
+- One MCP facade for a Flow conversation (`vibeFlowFacade`), unless it has Flow
+  by the c8o command (see that section): when the
   conversation profile is `flow` (explicit, or a Flow primary project), the
   Vibe home declares `convertigo-flow` only, in config.toml (no `Convertigo`
   entry, no ACP session server), and the Convertigo tools a Flow project needs
@@ -238,6 +273,42 @@ same context.
   from the MCP resource). A failed `mcp_convertigo_flow.*` call counts as a lost
   MCP like a `mcp_Convertigo.*` one (`vibeMcpLostReason`).
 - Run `node --test tests/vibe_flow_pack.test.js`.
+
+## Flow by the c8o command (Vibe)
+
+- The Bridge chooses it with no setting (`flowCliMode`). A Studio conversation of
+  the generalist or `flow` profile, not read only and without an edit profile, on an engine
+  with the Flow pack, gets it when the loaded `lib_flow_mcp` has `cli/c8o.mjs`
+  of version 0.7.0 or later (`FLOW_CLI_MINIMUM_VERSION`: an older c8o reads a
+  token file only) and a Node runs it (`flowCliNode`: the agents' Node, then the engine's PATH).
+  The agent then works on the project files and promotes them with `c8o sync`,
+  through the Flow MCP endpoint in its sources mode, with the same token and
+  rights. Anything missing keeps the Flow MCP server.
+- That home has no `convertigo-flow` server: `vibeExpectedFlowMcpUrl` answers ""
+  so `writeLocalVibeConfig` and `syncVibeFlowPack` leave out the server, its tool
+  permissions, its three skills and its routing section. The intent records
+  `flowCli`, so leaving or getting c8o writes config.toml again.
+- `syncVibeFlowCli` (before `syncVibeFlowPack`) writes `c8o.json` (the Flow MCP
+  url, the conversation, viewer and reveal headers, the conversation's project), the
+  `bin/c8o` and `bin/c8o.cmd` launchers (the Node and the script by absolute
+  path), the `convertigo-flow-cli` skill in `enabled_skills`, and the section
+  `## Convertigo Flow by the c8o command` of AGENTS.md; for any other
+  conversation it removes them. `applyFlowCliEnvironment` gives the process
+  `C8O_CONFIG` and puts `bin` first on the PATH. No token is written: `c8o`
+  reads `CONVERTIGO_MCP_TOKEN` of the process, renewed with it.
+- A `flow` conversation (a Flow primary project, or an explicit Flow request) with
+  c8o is no facade (`vibeFlowFacade` answers false): its home keeps the
+  `Convertigo` server declared (the home, its reuse and the MCP probe of a turn
+  stay those of a Studio home) but offers none of its tools: the top-level
+  `disabled_tools` of config.toml has `Convertigo_*` (`mergeVibeFlowCliHiddenTools`),
+  and c8o reaches the Convertigo tools the Flow MCP relays, as the facade did. It
+  gets the Flow section of AGENTS.md (no Legacy authoring) and leaves the
+  `convertigo-vibe-generalist` skill out of `enabled_skills`; a generalist
+  conversation gets the tools and the skill back. Without c8o it keeps its facade.
+- No Code, a read-only Studio and the edit profiles keep their homes. `FLOW_CLI_PROVIDERS` names the agents that get
+  c8o (Vibe); the home files are the same for Codex and Claude.
+  `-Dconvertigo.agent.flowCli=false` keeps the Flow MCP server everywhere.
+- Run `node --test tests/vibe_flow_cli.test.js`.
 
 ## Flow capability pack for Claude
 
@@ -706,6 +777,27 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   change (warning `mcp_lost_resumed`); a second loss in the message keeps the stop-and-wait-for-the-next-message path.
 - Run `node --test tests/vibe_mcp_unavailable_at_start.test.js tests/vibe_mcp_lost_resume.test.js tests/vibe_mcp_lost.test.js`
   and the Bridge suite.
+
+## Expired managed MCP token of a Vibe process
+
+- A Vibe process keeps its MCP token for its whole life; the panel's managed token is leased (lib_ConvertigoMCP) and
+  ends after its idle time. The MCP then answers a tools/call "MCP token expired" and refuses tools/list with a 401,
+  after which Vibe has no Convertigo tool (Toulouse 24/11). Restarting Vibe with the same token gives the same refusal.
+- `noteVibeMcpTokenExpired` (tool answer, a 401 with the lease gone `managedMcpLeaseEnded`, the lease keeper, a prompt
+  to an ended lease) pushes `mcp_token_expired` and sets `mcpTokenRenewal` (statusOf: "needed"). Only the Assistant can
+  create a token: its `agent_events` read brings `mcpBearerTokenHandle` (a request parameter, no YAML variable), taken
+  by `acceptMcpTokenRenewal` when it is another live token. The recovery (`runVibeMcpRecovery`) waits for it
+  (`waitForMcpTokenRenewal`, 60 s), puts it into `startOptions`, restarts Vibe within the turn and resumes.
+- Run `node --test tests/vibe_mcp_token_expired.test.js` (harness `tests/helpers/vibe_harness.js`).
+
+## "A turn is already running" (Vibe)
+
+- Vibe refuses a prompt or a `session/set_config_option` while a turn of its own runs, also an instant after it
+  answered a cancelled prompt. The prompt admission is one step (`claimPromptAdmission`, an AtomicBoolean per entry);
+  a refused turn prompt is sent again while Vibe may be closing a turn (`noteVibeTurnBusy`, `vibeBusyRecently`), else
+  the turn ends with `turn/error` `busy: true`; a start during a turn keeps its model and effort for the next prompt
+  (`configureOrDeferVibeSession`), and a refused setting is sent again (`vibeSetConfigOption`). These refusals push no
+  `acp/response_error`. Run `node --test tests/vibe_turn_busy.test.js`.
 
 ## Unproven changes at the end of a Vibe turn
 
