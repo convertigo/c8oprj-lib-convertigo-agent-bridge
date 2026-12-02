@@ -476,11 +476,8 @@ console.log("Vibe image attachment contract OK");
   assert.match(vibeSource, /\["id", "label", "harness", "profile", "gateway", "identity"/);
 }
 
-// MCP headers: reveal restart for Vibe, no-log header controlled by option/symbol.
+// The managed MCP transports always carry the no-log header.
 {
-  assert.equal(mcpNoLogEnabled({ mcpNoLog: "false" }), false);
-  assert.equal(mcpNoLogEnabled({ mcpNoLog: "true" }), true);
-  assert.equal(mcpNoLogEnabled({}), true, "symbol unreachable in tests: default is true");
   assert.match(commonSource, /'"X-Convertigo-No-Log" = "true"'/);
   // The quotes around the header key are optional: the Vibe runtime re-serializes config.toml
   // with bare keys, and a header read back as absent rewrites the config at every start.
@@ -930,7 +927,7 @@ console.log("Vibe image attachment contract OK");
 
   // The reuse check compares booleans on both sides: `"".length && true` is the number 0.
   assert.match(vibeSource, /var expectedRevealMode = !!\(expectedBearerEnv\.length/);
-  assert.match(vibeSource, /var expectedNoLog = !!\(expectedBearerEnv\.length/);
+  assert.match(vibeSource, /var expectedNoLog = expectedBearerEnv\.length > 0/);
   assert.match(vibeSource, /recordedIntent === expectedIntent/);
   assert.match(vibeSource, /mcpEndpointBaseUrl\(setup\.config\.selected\.endpoint\) === mcpEndpointBaseUrl\(expectedEndpoint\)/);
   assert.match(vibeSource, /writeVibeConfigIntent\(setup\.vibeHome, expectedIntent\)/);

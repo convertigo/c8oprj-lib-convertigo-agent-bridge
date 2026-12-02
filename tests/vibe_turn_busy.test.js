@@ -1,4 +1,4 @@
-// "A turn is already running" (TigoAccess 9c3d8e62, ACOSS 26/11 with Bridge 0.5.0-beta.30): Vibe's own refusal of a
+// "A turn is already running" (Bridge 0.5.0-beta.30): Vibe's own refusal of a
 // prompt (vibe/app_server/session.py) or of a setting (its harness's _require_idle) while a turn of its own runs. It came
 // after a Stop followed by an immediate resend (Vibe still closing the cancelled turn), after a model or effort change
 // on a reused process (configureVibeSession sent it during the turn), and on two sends of one conversation (the

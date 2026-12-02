@@ -11,8 +11,9 @@ const OWN_CHECK = ['agent_quota', 'agent_session_metrics'];
 
 class EngineException extends Error {}
 
-function load({ admin = false, key = null, store = new Map() } = {}) {
+function load({ admin = false, key = null, store = new Map(), parameters = [], symbol = { value: null } } = {}) {
   const warnings = [];
+  const mdc = new Map([['nolog', true]]);
   const Packages = {
     java: {
       lang: { reflect: { Array: { newInstance: (_type, size) => Buffer.alloc(size) } }, Byte: { TYPE: 'byte' },
@@ -22,24 +23,40 @@ function load({ admin = false, key = null, store = new Map() } = {}) {
       util: { Base64: { getUrlEncoder: () => ({ withoutPadding: () => ({ encodeToString: bytes => Buffer.from(bytes).toString('base64url') }) }) } },
       nio: { charset: { StandardCharsets: { UTF_8: 'utf8' } } }
     },
-    org: { mozilla: { javascript: { Synchronizer: function (fn) { return fn; } } } },
+    org: {
+      mozilla: { javascript: { Synchronizer: function (fn) { return fn; } } },
+      apache: { log4j: { MDC: { remove: key => mdc.delete(key) } } }
+    },
     com: { twinsoft: { convertigo: { engine: {
-      Engine: { authenticatedSessionManager: { hasRole: (session, role) => role === 'WEB_ADMIN' && session.admin === true } },
+      Engine: {
+        authenticatedSessionManager: { hasRole: (session, role) => role === 'WEB_ADMIN' && session.admin === true },
+        theApp: { databaseObjectsManager: { symbolsGetValue: () => symbol.value } }
+      },
       AuthenticatedSessionManager: { Role: { WEB_ADMIN: 'WEB_ADMIN' } },
       EngineException
     } } } }
   };
-  const sandbox = {
+  const sandbox = vm.createContext({
     Packages, C8O: { agentBridge: {} }, log: { warn: text => warnings.push(text) },
+    include(name) {
+      vm.runInContext(fs.readFileSync(path.join(root, name), 'utf8'), sandbox);
+    },
     context: {
       server: { get: name => store.get(name) ?? null, set: (name, value) => store.set(name, value) },
       httpSession: { admin },
-      httpServletRequest: { getHeader: name => name === 'X-Convertigo-Agent-Bridge-Key' ? key : null, getRemoteAddr: () => '192.168.1.20' },
+      httpServletRequest: {
+        getHeader: name => name === 'X-Convertigo-Agent-Bridge-Key' ? key : null,
+        getRemoteAddr: () => '192.168.1.20',
+        getParameterNames() {
+          let index = 0;
+          return { hasMoreElements: () => index < parameters.length, nextElement: () => parameters[index++] };
+        }
+      },
       requestedObject: { getName: () => 'agent_events' }
     }
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'js/agent_bridge_access.js'), 'utf8'), sandbox);
-  return { bridge: sandbox.C8O.agentBridge, warnings, store };
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/agent_bridge_access.js'), 'utf8'), sandbox);
+  return { bridge: sandbox.C8O.agentBridge, warnings, store, mdc };
 }
 
 test('every Public sequence checks its caller first; the two others keep their own WEB_ADMIN check', () => {
@@ -65,6 +82,21 @@ test('anonymous callers are refused and logged', () => {
 
 test('a WEB_ADMIN session is accepted', () => {
   assert.doesNotThrow(() => load({ admin: true }).bridge.requireCaller());
+});
+
+test('diagnostics follow the live symbol and keep raw credential parameters quiet', () => {
+  const symbol = { value: null };
+  const request = load({ admin: true, parameters: ['mcpBearerTokenHandle'], symbol });
+  request.bridge.requireCaller();
+  assert.equal(request.mdc.has('nolog'), true);
+
+  symbol.value = 'false';
+  request.bridge.requireCaller();
+  assert.equal(request.mdc.has('nolog'), false);
+
+  const credentialRequest = load({ admin: true, parameters: ['mcpBearerToken'], symbol });
+  credentialRequest.bridge.requireCaller();
+  assert.equal(credentialRequest.mdc.has('nolog'), true);
 });
 
 test('the engine caller key is accepted, any other key refused', () => {

@@ -569,7 +569,7 @@ const bareNoLog = compactCodexConfig.text.replace('"X-Convertigo-No-Log"', 'X-Co
 for (const enabled of [true, false]) {
   const patched = patchCodexMcpConfigText(bareNoLog, "http://localhost:18082/convertigo/api/mcp",
     { mcpNoLog: String(enabled) }, "/tmp/codex-home");
-  assert.equal((patched.text.match(/X-Convertigo-No-Log/gi) || []).length, enabled ? 1 : 0);
+  assert.equal((patched.text.match(/X-Convertigo-No-Log/gi) || []).length, 1);
 }
 const sessionCodexConfig = patchCodexMcpConfigText(
   compactCodexConfig.text,

@@ -73,7 +73,7 @@
         // `!!` on purpose: `"".length && true` is the number 0, which never compares equal to
         // the boolean read back from the file.
         var expectedRevealMode = !!(expectedBearerEnv.length && revealModeEnabled(options, null));
-        var expectedNoLog = !!(expectedBearerEnv.length && mcpNoLogEnabled(options));
+        var expectedNoLog = expectedBearerEnv.length > 0;
         var expectedPlaywright = vibePlaywrightServer(options);
         var expectedPlaywrightEndpoint = expectedPlaywright === null ? "" : resolvePlaywrightMcpCdpEndpoint(options);
         var expectedPlaywrightCommand = expectedPlaywright === null ? "" : trim(expectedPlaywright.command);

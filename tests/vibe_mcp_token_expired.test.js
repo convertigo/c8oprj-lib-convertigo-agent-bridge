@@ -1,6 +1,6 @@
 // The managed MCP token of a Vibe process ends with its lease (30 min without a turn using it) and the process keeps it
-// for its whole life (CONVERTIGO_MCP_TOKEN, the Authorization header of its config.toml). Toulouse, 24/11 (TigoAccess
-// e1349aa7, 1ffa451a): project-list answered "MCP token expired", the tools/list after it was refused with 401 and Vibe
+// for its whole life (CONVERTIGO_MCP_TOKEN, the Authorization header of its config.toml).
+// When project-list answered "MCP token expired", the next tools/list was refused with 401 and Vibe
 // had no Convertigo tool left for the session; the recovery of a lost MCP (beta.30) restarted Vibe with the same token.
 // Now the Bridge says so (warning mcp_token_expired), asks the Assistant for a new token (state mcpTokenRenewal
 // "needed", answered by the next agent_events read with mcpBearerTokenHandle), restarts Vibe with it in the same turn

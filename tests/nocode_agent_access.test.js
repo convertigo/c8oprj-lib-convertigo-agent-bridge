@@ -58,7 +58,7 @@ test("a No Code agent whose token C8Oforms refuses with agent_not_allowed is ref
   assert.equal(refused.code, "agent_not_allowed");
   assert.match(refused.error, /^agent_not_allowed: Tigo is not enabled for this account/);
   assert.deepEqual(calls.map((call) => call.slice(0, 2)), [["C8Oforms", "APIV2_McpTokenValidate"]]);
-  assert.equal(JSON.stringify(calls[0][2]), JSON.stringify({ signingInput: "h.p", signature: "s" }), "the signed parts of the token");
+  assert.equal(JSON.stringify(calls[0][2]), JSON.stringify({ signingInput: "h.p", signature: "s", __nolog: "true" }), "the signed parts of the token stay quiet");
 });
 
 test("the Bridge does not decide otherwise: valid token, another refusal, no token, a Studio session, an older C8Oforms", () => {

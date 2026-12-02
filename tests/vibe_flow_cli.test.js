@@ -166,13 +166,19 @@ test("with c8o, config.toml has no convertigo-flow server; without it, the Flow 
   });
 });
 
+test("c8o always gets the quiet request header", () => {
+  const header = "X-Convertigo-No-Log";
+  assert.equal(JSON.parse(flowCliConfig(LEGACY, {})).headers[header], "true");
+  assert.equal(JSON.parse(flowCliConfig(LEGACY, { mcpNoLog: false })).headers[header], "true");
+});
+
 test("c8o.json: the Flow endpoint, the headers of the conversation and its project; never a token", () => {
   const config = JSON.parse(flowCliConfig(LEGACY, { viewerDebugPort: 9333, conversationId: "conv-1", projectName: "CliDemo" }));
   assert.equal(config.url, FLOW);
   assert.equal(config.headers["X-Convertigo-Viewer-Debug-Port"], "9333");
   assert.equal(config.project, "CliDemo");
   assert.equal(Object.keys(config).some((key) => /token/i.test(key)), false);
-  assert.deepEqual(JSON.parse(flowCliConfig(LEGACY, {})).headers, {});
+  assert.deepEqual(JSON.parse(flowCliConfig(LEGACY, {})).headers, { "X-Convertigo-No-Log": "true" });
 });
 
 test("c8o.json carries the reveal mode of the conversation, which its Vibe start passes to the setup", () => {

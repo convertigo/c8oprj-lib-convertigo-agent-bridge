@@ -93,6 +93,9 @@
   C8O.agentBridge.requireCaller = function () {
     var key = headerKey();
     if (webAdmin() || (key.length && sameKey(key, C8O.agentBridge.callerKey()))) {
+      if (!hasCredentialParameters(context.httpServletRequest)) {
+        include("js/tigo_request_logs.js");
+      }
       return;
     }
     try {
@@ -102,4 +105,18 @@
       "agent_bridge_caller_refused: a WEB_ADMIN session or the Assistant of this engine is required"
     );
   };
+
+  function hasCredentialParameters(request) {
+    if (request == null || typeof request.getParameterNames !== "function") {
+      return false;
+    }
+    // The managed Assistant sends handles. Legacy callers may still send the raw credentials.
+    var parameters = request.getParameterNames();
+    while (parameters.hasMoreElements()) {
+      if (/^(?:mcpBearerToken|nocodeMcpToken|mcpToken|gatewayKey|gatewayApiKey|apiKey|token|key|secret)$/i.test(String(parameters.nextElement()))) {
+        return true;
+      }
+    }
+    return false;
+  }
 }());

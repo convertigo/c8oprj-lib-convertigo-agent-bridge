@@ -16,6 +16,11 @@ same context.
 
 ## Runtime Scope
 
+- Managed MCP client configuration, probes, session refreshes and internal
+  sequences always mark requests as quiet. `requireCaller` runs the Bridge's
+  `js/tigo_request_logs.js` after authentication for requests without raw
+  credential parameters. The helper reads `agentbridge.mcp.nolog` at request
+  time, so diagnostic changes take effect with the client's current configuration.
 - For the public Assistant hosted at `assistant.convertigo.com`, backend-apps
   needs only `lib_ConvertigoAssistant`: do not deploy this Bridge or
   `lib_ConvertigoMCP` there. Both belong to the developer's local Studio stack.
@@ -782,7 +787,7 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
 
 - A Vibe process keeps its MCP token for its whole life; the panel's managed token is leased (lib_ConvertigoMCP) and
   ends after its idle time. The MCP then answers a tools/call "MCP token expired" and refuses tools/list with a 401,
-  after which Vibe has no Convertigo tool (Toulouse 24/11). Restarting Vibe with the same token gives the same refusal.
+  after which Vibe has no Convertigo tool. Restarting Vibe with the same token gives the same refusal.
 - `noteVibeMcpTokenExpired` (tool answer, a 401 with the lease gone `managedMcpLeaseEnded`, the lease keeper, a prompt
   to an ended lease) pushes `mcp_token_expired` and sets `mcpTokenRenewal` (statusOf: "needed"). Only the Assistant can
   create a token: its `agent_events` read brings `mcpBearerTokenHandle` (a request parameter, no YAML variable), taken

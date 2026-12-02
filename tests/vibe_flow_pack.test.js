@@ -379,7 +379,7 @@ test("the session-level Convertigo server carries No-Log, Reveal and the guidanc
   assert.deepEqual(named(headers, "X-Convertigo-Guidance-Version"), ["2026-09-04.vibe-serial-transport-v1"]);
   assert.deepEqual(named(headers, "X-Convertigo-Viewer-Debug-Port"), ["45991"]);
   assert.deepEqual(named(headers, "X-Convertigo-Conversation-Id"), ["agent-1"]);
-  assert.deepEqual(named(buildMcpServers(LEGACY, { mcpNoLog: "false" })[0].headers, "X-Convertigo-No-Log"), []);
+  assert.deepEqual(named(buildMcpServers(LEGACY, { mcpNoLog: "false" })[0].headers, "X-Convertigo-No-Log"), ["true"]);
   assert.deepEqual(named(buildMcpServers(LEGACY, {})[0].headers, "X-Convertigo-Reveal-Mode"), []);
   assert.deepEqual(buildMcpServers("https://example.test/unrelated-mcp", { mcpBearerToken: "jwt" })[0].headers, []);
   withFlow(false);

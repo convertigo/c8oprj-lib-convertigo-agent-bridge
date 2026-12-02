@@ -2692,26 +2692,6 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return "";
   }
 
-  // MCP request logging: the Convertigo engine mutes context logs for requests carrying
-  // X-Convertigo-No-Log. Controlled by the mcpNoLog option, then by the global symbol
-  // agentbridge.mcp.nolog (default true): agent tool traffic is verbose and rarely useful.
-  var MCP_NOLOG_SYMBOL = "agentbridge.mcp.nolog";
-
-  function mcpNoLogEnabled(options) {
-    options = options || {};
-    var explicit = firstDefinedOption(options, ["mcpNoLog", "mcpNolog", "noLog"]);
-    if (trim(explicit).length) {
-      return boolValue(explicit, true);
-    }
-    try {
-      var symbol = Packages.com.twinsoft.convertigo.engine.Engine.theApp.databaseObjectsManager.symbolsGetValue(MCP_NOLOG_SYMBOL);
-      if (symbol !== null && typeof symbol !== "undefined" && trim(symbol).length) {
-        return boolValue(String(symbol), true);
-      }
-    } catch (_ignoreNoLogSymbol) {}
-    return true;
-  }
-
   function withRevealModePrompt(promptText, enabled) {
     var text = String(promptText || "");
     if (enabled !== true) {
@@ -2983,9 +2963,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (revealModeEnabled(options, null)) {
       lines.push('"X-Convertigo-Reveal-Mode" = "true"');
     }
-    if (mcpNoLogEnabled(options)) {
-      lines.push('"X-Convertigo-No-Log" = "true"');
-    }
+    lines.push('"X-Convertigo-No-Log" = "true"');
     if (conversationEditProfile(options).length) {
       lines.push('"' + EDIT_PROFILE_HEADER + '" = "' + conversationEditProfile(options) + '"');
     }
@@ -3890,6 +3868,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         params.put(String(key), String(variables[key]));
       }
     }
+    params.put("__nolog", "true");
     var requester = null;
     try {
       if (onBridgeThread()) {
@@ -3900,17 +3879,14 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       requester = new InternalRequester(params);
     }
     // A detached worker has no HTTP log context. The 8.4.6 InternalRequester also ignores __nolog in its map.
-    var quiet = mcpNoLogEnabled();
     var mdc = Packages.org.apache.log4j.MDC;
-    var previousNoLog = quiet ? mdc.get("nolog") : null;
+    var previousNoLog = mdc.get("nolog");
     var response;
     try {
-      if (quiet) { mdc.put("nolog", true); }
+      mdc.put("nolog", true);
       response = requester.processRequest();
     } finally {
-      if (quiet) {
-        if (previousNoLog == null) { mdc.remove("nolog"); } else { mdc.put("nolog", previousNoLog); }
-      }
+      if (previousNoLog == null) { mdc.remove("nolog"); } else { mdc.put("nolog", previousNoLog); }
     }
     try {
       var json = JSON.parse(XMLUtils.XmlToJson(response.getDocumentElement(), true, true, JsonOutput.JsonRoot.docNode).toString());
@@ -4466,9 +4442,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
   }
 
-  // The headers c8o adds to each call: the ones the Flow MCP server of the conversation carries (vibeConfigMcpHeaderLines).
+  // The request headers carried by the conversation's c8o client.
   function flowCliHeaders(options) {
-    var headers = {};
+    var headers = { "X-Convertigo-No-Log": "true" };
     var viewerDebugPort = intValue(options && options.viewerDebugPort, 0, 0, 65535);
     if (viewerDebugPort >= 1024) {
       headers["X-Convertigo-Viewer-Debug-Port"] = String(viewerDebugPort);
@@ -5824,7 +5800,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     try {
       var response = callLocalSequence(NOCODE_AGENT_ACCESS_PROJECT, NOCODE_AGENT_TOKEN_SEQUENCE, {
         signingInput: parts[0] + "." + parts[1],
-        signature: parts[2]
+        signature: parts[2],
+        __nolog: "true"
       });
       var result = response && response.document && response.document.result;
       code = trim(result && result.error && result.error.code);
@@ -5968,8 +5945,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // The leased token of a process can no longer be used: its lease ended (no turn used it for its idle time), or the
   // engine holds none any more (revoked, the engine restarted). false for a token without lease, or a store the Bridge
   // cannot read: it cannot tell. The process keeps its token for its whole life (CONVERTIGO_MCP_TOKEN and the
-  // Authorization header of its config.toml): Toulouse, 24/11, a Vibe process called project-list 30 min after the last
-  // use of its token ("MCP token expired"), then a tools/list refused with 401 left it without any Convertigo tool.
+  // Authorization header of its config.toml). An expired token can lead to a refused tools/list and leave the process
+  // without any Convertigo tools.
   function managedMcpLeaseEnded(entry, store) {
     try {
       var tokenId = trim(entry && entry.mcpLeaseTokenId);
@@ -6698,7 +6675,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var revealModeHeaderEntry = revealModeEnabled(options, null)
       ? '"X-Convertigo-Reveal-Mode" = "true"'
       : "";
-    var noLogHeaderEntry = mcpNoLogEnabled(options) ? '"X-Convertigo-No-Log" = "true"' : "";
+    var noLogHeaderEntry = '"X-Convertigo-No-Log" = "true"';
     var viewerDebugPort = intValue(options.viewerDebugPort, 0, 0, 65535);
     var viewerDebugPortHeaderEntry = viewerDebugPort >= 1024
       ? '"X-Convertigo-Viewer-Debug-Port" = "' + tomlEscape(String(viewerDebugPort)) + '"'
@@ -6756,9 +6733,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var noLogPattern = /(^|,\s*)["']?X-Convertigo-No-Log["']?\s*=\s*["'][^"']*["']/i;
       if (noLogPattern.test(body)) {
         body = body.replace(noLogPattern, function (entry, separator) {
-          return noLogHeaderEntry.length ? separator + noLogHeaderEntry : "";
-        }).replace(/^\s*,\s*/, "");
-      } else if (noLogHeaderEntry.length) {
+          return separator + noLogHeaderEntry;
+        });
+      } else {
         body = body.length ? body + ", " + noLogHeaderEntry : noLogHeaderEntry;
       }
       if (viewerDebugPortHeaderEntry.length) {
@@ -7168,7 +7145,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       connection.setConnectTimeout(5000);
       connection.setReadTimeout(5000);
       connection.setRequestMethod("GET");
-      if (mcpNoLogEnabled(options)) { connection.setRequestProperty("X-Convertigo-No-Log", "true"); }
+      connection.setRequestProperty("X-Convertigo-No-Log", "true");
       connection.setRequestProperty("Accept", "application/json");
       connection.setRequestProperty(
         "Cookie",
@@ -12400,7 +12377,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   // Vibe refuses a prompt or a change of its settings while it runs a turn ("A turn is already running", its app server
   // and its harness's _require_idle), and it can still be closing a turn an instant after it answered the prompt that
-  // a stop cancelled. ACOSS 26/11: a Stop then an immediate resend, or a model change right after, failed the new turn.
+  // a stop cancelled. An immediate resend or model change after Stop could fail the new turn.
   var VIBE_TURN_BUSY_PATTERN = /A turn is already running/i;
   // Vibe still closing its previous turn: after a stop, the end of a turn or its own work outside a turn of the Bridge,
   // a refused prompt or setting is sent again every VIBE_BUSY_RETRY_MS for at most VIBE_BUSY_RETRY_MAX_MS.
@@ -13476,7 +13453,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   // The admission of a prompt checks that no turn runs, then sends it and starts the turn: two prompts of one
   // conversation (a resend, two tabs) both found no turn, both went to Vibe, which refused the second ("A turn is
-  // already running", ACOSS 26/11). The gate makes the check and the start one step. Replaced in tests.
+  // already running"). The gate makes the check and the start one step. Replaced in tests.
   var newAdmissionGate = function () {
     try {
       return new Packages.java.util.concurrent.atomic.AtomicBoolean(false);
@@ -16142,7 +16119,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     // a Flow-only home: its `convertigo-flow` server is served by the same engine as the Legacy endpoint
     var token = managedMcpBearerToken(options);
     var headers = token.length ? [{ name: "Authorization", value: "Bearer " + token }] : [];
-    if (mcpNoLogEnabled(options)) { headers.push({ name: "X-Convertigo-No-Log", value: "true" }); }
+    headers.push({ name: "X-Convertigo-No-Log", value: "true" });
     return { url: vibeMcpTransportEndpoint(vibeLegacyMcpEndpoint(mcpEndpoint), options), headers: headers };
   }
 
@@ -17198,12 +17175,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
           value: "true"
         });
       }
-      if (mcpNoLogEnabled(options)) {
-        headers.push({
-          name: "X-Convertigo-No-Log",
-          value: "true"
-        });
-      }
+      headers.push({ name: "X-Convertigo-No-Log", value: "true" });
       // the conversation's edit profile (conversationEditProfile): the tools the MCP offers and how project-reload imports
       if (conversationEditProfile(options).length) {
         headers.push({

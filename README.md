@@ -58,6 +58,13 @@ For more technical informations : [documentation](./project.md)
 3. Click the `Finish` button. This will automatically import the __lib_ConvertigoAgentBridge__ project
 
 
+## Engine logs
+
+The Bridge always marks its Convertigo MCP traffic and internal sequence calls
+as quiet. Set `agentbridge.mcp.nolog=false` on the engine to start logging the
+next authorized Bridge request after its caller check. Existing agent sessions
+pick up the setting on their next request. Credential exchanges stay quiet.
+
 ## Sequences
 
 ### agent_claude_close
