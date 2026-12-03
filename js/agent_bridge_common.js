@@ -5284,12 +5284,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // server in config.toml (patchCodexPlaywrightMcpConfigText, writeLocalVibeConfig). browser_evaluate stays.
   var PLAYWRIGHT_MCP_EXCLUDED_TOOLS = ["browser_run_code_unsafe"];
   // How a proof drives the viewer without a verifier sub-agent (Flow, a session without browser-verify).
-  var PLAYWRIGHT_DEDICATED_PROOF_TOOLS = "the dedicated Playwright tools: `browser_navigate` to the page, `browser_snapshot` for the element refs, `browser_fill_form` to fill a whole form in one call, `browser_click`, `browser_type`, `browser_evaluate` to read several values in one call, and `browser_take_screenshot`";
+  var PLAYWRIGHT_DEDICATED_PROOF_TOOLS = "the dedicated Playwright tools: `browser_navigate` to the page, `browser_snapshot` for the element refs, `browser_fill_form` to fill a whole form in one call, `browser_click` and `browser_type` with the snapshot ref in `target`, `browser_evaluate` to read several values in one call, and `browser_take_screenshot`";
 
   // Vibe keeps the tools of its MCP servers behind search_tool_functions: each search is a model request of several
   // seconds, two of them before the first browser proof of a frontend (pulse, 01/12). Called from run_typescript by their
   // exact names, the Playwright tools need no search (as the rows of a No Code application, noCodeRowsRule).
-  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\" })`, and, with the refs of the snapshot, `tools.mcp_playwright.browser_click`, `tools.mcp_playwright.browser_type`, `tools.mcp_playwright.browser_fill_form`.";
+  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\" })`, use `tools.mcp_playwright.browser_click` and `tools.mcp_playwright.browser_type` with the snapshot ref in `target`, and `tools.mcp_playwright.browser_fill_form` for several fields.";
 
   // The folder where an agent writes its temporary files (payloads, scripts, notes): one per conversation, under its
   // working directory, created by the Bridge when it starts the conversation's process (prepareAgentTempDir) and named

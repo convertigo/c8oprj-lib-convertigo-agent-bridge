@@ -121,12 +121,13 @@ test('no instruction text recommends browser_run_code_unsafe; proofs use browser
         assert.doesNotMatch(text, /\.playwright-mcp\/scripts/, label);
       }
       for (const label of ['codex flow', 'vibe flow']) {
-        assert.match(texts[label], /For a functional proof \(a login, a path through pages, a form, the values to check\), drive the viewer with the dedicated Playwright tools: `browser_navigate` to the page, `browser_snapshot` for the element refs, `browser_fill_form` to fill a whole form in one call, `browser_click`, `browser_type`, `browser_evaluate` to read several values in one call, and `browser_take_screenshot` with `filename:"\.playwright-mcp\/<page>\.png"` at each page\./, label);
+        assert.match(texts[label], /For a functional proof \(a login, a path through pages, a form, the values to check\), drive the viewer with the dedicated Playwright tools: `browser_navigate` to the page, `browser_snapshot` for the element refs, `browser_fill_form` to fill a whole form in one call, `browser_click` and `browser_type` with the snapshot ref in `target`, `browser_evaluate` to read several values in one call, and `browser_take_screenshot` with `filename:"\.playwright-mcp\/<page>\.png"` at each page\./, label);
         assert.doesNotMatch(texts[label], /browser-verify/, label + ': Flow does not use the legacy MCP tool');
       }
       for (const label of ['codex', 'vibe']) {
         assert.match(texts[label], /Delegate each functional and visual browser proof/, label);
         assert.match(texts[label], /Without `browser-verify`, prove each path with the dedicated Playwright tools: `browser_navigate`/, label);
+        assert.match(texts[label], /`browser_click` and `browser_type` with the snapshot ref in `target`/, label);
       }
       for (const label of ['codex', 'vibe', 'codex flow', 'provider runtime', 'provider runtime flow']) {
         assert.match(texts[label], /a file to upload with `browser_file_upload` goes in the temporary folder of this conversation/, label);
