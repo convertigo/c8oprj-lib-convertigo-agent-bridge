@@ -2037,9 +2037,11 @@
       models = discovery.models || [];
     }
     // Presence-only startup never invokes a CLI. Hydrate the last CLI catalog.
+    var catalogLoaded = models.length > 0;
     if (!models.length) {
       var cached = readPersistentProviderSettingsCache(setup.workspaceRoot, "claude",providerSettingsCacheKey("claude",setup.claudeHome));
-      models = cached && cached.models || (presenceOnly ? [] : claudeModelCatalog());
+      catalogLoaded = !!(cached && cached.models && cached.models.length);
+      models = catalogLoaded ? cached.models : (presenceOnly ? [] : claudeModelCatalog());
     }
     var profileSupported = capabilityProfile.supportedProviders.indexOf("claude") >= 0;
     return {
@@ -2066,6 +2068,7 @@
       },
       defaultModel: models.length ? models[0].id : "",
       models: models,
+      catalogLoaded: catalogLoaded,
       reasoningMode: "per_model",
       profileSupported: profileSupported,
       supports: {

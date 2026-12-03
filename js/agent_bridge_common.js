@@ -372,7 +372,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       get.setHeader("Accept", "application/json");
       get.setHeader("Authorization", "Bearer " + apiKey);
       var requestConfig = Packages.org.apache.http.client.config.RequestConfig.custom()
-        .setConnectTimeout(4000).setSocketTimeout(6000).setConnectionRequestTimeout(4000).setRedirectsEnabled(false);
+        .setConnectTimeout(settingsProbeTimeout(4000)).setSocketTimeout(settingsProbeTimeout(6000)).setConnectionRequestTimeout(settingsProbeTimeout(4000)).setRedirectsEnabled(false);
       configureHttpRequestProxy(get, requestConfig, url);
       get.setConfig(requestConfig.build());
       response = Engine.theApp.httpClient4.execute(get);
@@ -419,7 +419,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       post.setEntity(new Packages.org.apache.http.entity.StringEntity(JSON.stringify(payload),
         Packages.org.apache.http.entity.ContentType.APPLICATION_JSON));
       var requestConfig = Packages.org.apache.http.client.config.RequestConfig.custom()
-        .setConnectTimeout(4000).setSocketTimeout(readTimeoutMs).setConnectionRequestTimeout(4000).setRedirectsEnabled(false);
+        .setConnectTimeout(settingsProbeTimeout(4000)).setSocketTimeout(settingsProbeTimeout(readTimeoutMs)).setConnectionRequestTimeout(settingsProbeTimeout(4000)).setRedirectsEnabled(false);
       configureHttpRequestProxy(post, requestConfig, url);
       post.setConfig(requestConfig.build());
       response = Engine.theApp.httpClient4.execute(post);
@@ -3459,6 +3459,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // user ran `npm --version` six times and the Playwright MCP three times (Codex detected before and after its home is
   // prepared, then again for Claude), most of its 10 s on test-nocode.
   var activeProbeMemo = null;
+  var activeSettingsDeadline = null;
+
+  function settingsProbeTimeout(limit) {
+    if (activeSettingsDeadline === null) return limit;
+    var remaining = activeSettingsDeadline - now();
+    if (remaining <= 0) throw new Error("Provider settings check timed out");
+    return Math.min(limit, remaining);
+  }
+
+  function withinProviderSettingsBudget(remaining, read) {
+    var outer = activeSettingsDeadline;
+    activeSettingsDeadline = now() + remaining;
+    try {
+      settingsProbeTimeout(remaining);
+      var descriptor = read();
+      settingsProbeTimeout(remaining);
+      return descriptor;
+    } finally {
+      activeSettingsDeadline = outer;
+    }
+  }
 
   function startupTimer(kind, fields) {
     var timer = { kind: kind, at: now(), fields: fields || {}, marks: [], last: 0 };
@@ -7642,7 +7663,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   function syncCodexAuthenticationFile(sourceDirs, targetDir, report) {
     var source = newestUsableCodexAuthFile(sourceDirs);
     if (source === null) {
-      syncNewestAgentUserFile(sourceDirs, targetDir, "auth.json", report);
+      // An expired login in the user's home cannot repair the managed home.
       return;
     }
     var targetState = codexAuthFileState(new File(targetDir, "auth.json"));
@@ -7905,6 +7926,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
           expired.expiresAt = chatAuth.expiresAt;
           expired.hasRefreshToken = chatAuth.hasRefreshToken === true;
           expired.home = homePath;
+          expired.updatedAt = chatAuth.updatedAt;
           if (firstExpired === null) {
             firstExpired = expired;
           }
@@ -7975,7 +7997,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   function codexExpiredResponse(text) {
-    return /provided authentication token is expired/i.test(String(text || ""));
+    return /provided authentication token is expired|refresh_token_expired|refresh_token_reused|refresh_token_revoked|invalid_grant/i.test(String(text || ""));
   }
 
   function rejectCodexAuthentication(authentication) {
@@ -7988,6 +8010,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function codexAppServerAuthenticationProbe(options, codexHome, commandPath) {
     var startedAt = now();
+    var timeoutMs = settingsProbeTimeout(intValue(options && options.codexAuthCheckTimeoutMs, 20000, 3000, 60000));
     var result = {
       checked: true,
       valid: false,
@@ -8016,16 +8039,22 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       };
       send({ id: 1, method: "initialize", params: { clientInfo: { name: "lib_ConvertigoAgentBridge", version: "0.1.0" }, capabilities: null } });
       var initialized = false;
-      var deadline = now() + intValue(options && options.codexAuthCheckTimeoutMs, 20000, 3000, 60000);
+      var deadline = startedAt + timeoutMs;
+      var buffer = "";
       while (now() < deadline && processAlive(process)) {
         if (!reader.ready()) {
           Thread.sleep(25);
           continue;
         }
-        var line = reader.readLine();
-        if (line === null) {
-          break;
+        // ready() only promises one character. A partial JSON line must not defeat the deadline.
+        var character = reader.read();
+        if (character < 0) break;
+        if (character !== 10) {
+          buffer += String.fromCharCode(character);
+          continue;
         }
+        var line = buffer;
+        buffer = "";
         transcript += line + "\n";
         var message = parseJsonSafe(line, null);
         if (message === null) {
@@ -8056,9 +8085,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     } catch (e) {
       result.error = String(e);
     } finally {
+      try { if (process !== null && processAlive(process)) { process.destroyForcibly(); } } catch (_ignoreAuthProbeDestroy) {}
       try { if (writer !== null) { writer.close(); } } catch (_ignoreAuthProbeWriterClose) {}
       try { if (reader !== null) { reader.close(); } } catch (_ignoreAuthProbeReaderClose) {}
-      try { if (process !== null && processAlive(process)) { process.destroyForcibly(); } } catch (_ignoreAuthProbeDestroy) {}
       try {
         if (errFile !== null && errFile.isFile()) {
           transcript += "\n" + readTextFile(errFile);
@@ -8069,30 +8098,28 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var lower = String(transcript + "\n" + result.error).toLowerCase();
     result.unauthorized = !result.valid && (lower.indexOf("401 unauthorized") >= 0 ||
       lower.indexOf("refresh token was revoked") >= 0 ||
-      lower.indexOf("failed to refresh token") >= 0 ||
-      lower.indexOf("invalid_grant") >= 0 ||
       lower.indexOf("please log out and sign in again") >= 0 || codexExpiredResponse(lower));
-    if (result.unauthorized) {
-      result.error = "Codex authentication is expired";
+    if (!result.valid && result.error !== "timeout") {
+      result.error = result.unauthorized ? "Codex authentication is expired" : "Codex authentication check failed";
     }
     result.durationMs = now() - startedAt;
     return result;
   }
 
   function codexRateLimitsAuthentication(options, codexHome, commandPath, authentication, forceCheck) {
-    if (authentication.configured !== true) {
-      return authentication;
-    }
+    var refreshable = authentication.status === "expired" && authentication.hasRefreshToken === true;
+    if (authentication.configured !== true && !refreshable) return authentication;
     var authHome = trim(authentication.home) || trim(codexHome);
     var workspaceRoot = resolveWorkspaceRoot(options);
     var cacheKey = "codex-auth:" + hashShort(authHome + ":" + String(authentication.updatedAt || 0));
-    var probe;
-    if (!trim(commandPath).length) {
-      probe = readCachedRuntimeUpdate(cacheKey, workspaceRoot);
-    } else {
+    var probe = readCachedRuntimeUpdate(cacheKey, workspaceRoot);
+    var rejected = probe && (probe.unauthorized === true || (probe.valid !== true && codexExpiredResponse(probe.error)));
+    if (trim(commandPath).length && !rejected) {
+      // A transport failure can recover without a new login. Retry at the next full check.
+      var retry = probe !== null && probe.valid !== true;
       var cacheOptions = {
         updateCheckCacheMs: intValue(options.codexAuthCheckCacheMs, DEFAULT_RUNTIME_UPDATE_CACHE_MS, 60000, 86400000),
-        refreshUpdateCheck: forceCheck === true || boolValue(options.refreshCodexAuthCheck, false) || boolValue(options.refreshUpdateCheck, false)
+        refreshUpdateCheck: retry || forceCheck === true || boolValue(options.refreshCodexAuthCheck, false) || boolValue(options.refreshUpdateCheck, false)
       };
       probe = cachedRuntimeUpdate(cacheKey, cacheOptions, workspaceRoot, function () {
         return codexAppServerAuthenticationProbe(options, authHome, commandPath);
@@ -8108,7 +8135,16 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       authentication.check = { checked: true, valid: false, unauthorized: true, durationMs: probe.durationMs, cached: probe.cached === true };
       return rejectCodexAuthentication(authentication);
     }
-    authentication.check = probe;
+    if (refreshable && probe.valid === true && !probe.cached) {
+      var refreshed = inspectCodexAuthentication(codexHome);
+      if (refreshed.configured === true) {
+        authentication = refreshed;
+        authentication.checked = true;
+        authentication.checkMethod = "app-server-rate-limits";
+      }
+    }
+    authentication.check = { checked: true, valid: probe.valid === true, unauthorized: false,
+      timedOut: probe.error === "timeout", durationMs: probe.durationMs, cached: probe.cached === true };
     return authentication;
   }
 
@@ -9106,7 +9142,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       providers = providers || [];
       for (var i = 0; i < providers.length; i++) {
         var provider = providers[i] || {};
-        if (provider.source && (provider.source.discoveryError || provider.source.modelCatalogRefreshRequired)) {
+        if (provider.catalogLoaded === false || provider.source && (provider.source.discoveryError || provider.source.modelCatalogRefreshRequired)) {
           continue;
         }
         var cacheKey = providerCacheKey(provider);
@@ -9236,7 +9272,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function hydrateProviderSettingsFromCache(workspaceRoot, provider, preferCached) {
     provider = provider || {};
-    if (!preferCached && provider.models && provider.models.length) {
+    if (!preferCached && provider.catalogLoaded !== false && provider.models && provider.models.length) {
       return enforceThinkingReasoningLevels(applyGatewayOfferToProvider(provider));
     }
     var cached = readPersistentProviderSettingsCache(workspaceRoot, provider.id, providerCacheKey(provider));
@@ -9244,6 +9280,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return enforceThinkingReasoningLevels(applyGatewayOfferToProvider(provider));
     }
     provider.models = cached.models || [];
+    provider.catalogLoaded = true;
     provider.defaultModel = trim(cached.defaults && cached.defaults.model);
     provider.reasoningMode = String(cached.reasoningMode || provider.reasoningMode || "");
     provider.supports = cached.supports || provider.supports || {};
@@ -9267,7 +9304,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         break;
       }
     }
-    if (!models.length || !defaultModel.length || !defaultModelFound) {
+    if (provider.catalogLoaded === false || !models.length || !defaultModel.length || !defaultModelFound) {
       provider.ready = false;
       provider.status = "configuration_required";
       provider.source = provider.source || {};
@@ -9279,7 +9316,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   function requireProviderAuthentication(provider) {
     provider = provider || {};
     var authentication = provider.authentication || authenticationInfo(false, "", "authenticate");
-    if (provider.runtime && provider.runtime.installed === true && authentication.configured !== true) {
+    if (provider.status !== "settings_error" && provider.runtime && provider.runtime.installed === true && authentication.configured !== true) {
       provider.ready = false;
       provider.status = "authentication_required";
       provider.source = provider.source || {};
@@ -9412,6 +9449,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function runCommand(args, options) {
     var startedAt = now();
+    var timeoutMs = settingsProbeTimeout(options && options.timeoutMs ? options.timeoutMs : 15000);
     var result = {
       command: args.join(" "),
       exitCode: -1,
@@ -9437,7 +9475,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       pb.redirectOutput(outFile);
       pb.redirectError(errFile);
       var process = pb.start();
-      var finished = process.waitFor(options && options.timeoutMs ? options.timeoutMs : 15000, TimeUnit.MILLISECONDS);
+      var finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
       if (!finished) {
         process.destroyForcibly();
         try { process.waitFor(2, TimeUnit.SECONDS); } catch (_ignoreDestroyedWait) {}
@@ -9463,6 +9501,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function runCommandCaptured(args, options) {
     var startedAt = now();
+    var timeoutMs = settingsProbeTimeout(options && options.timeoutMs ? options.timeoutMs : 15000);
     var result = {
       command: args.join(" "),
       exitCode: -1,
@@ -9488,7 +9527,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       pb.redirectOutput(outFile);
       pb.redirectError(errFile);
       var process = pb.start();
-      var finished = process.waitFor(options && options.timeoutMs ? options.timeoutMs : 15000, TimeUnit.MILLISECONDS);
+      var finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
       if (!finished) {
         process.destroyForcibly();
         try { process.waitFor(2, TimeUnit.SECONDS); } catch (_ignoreCapturedDestroyedWait) {}
@@ -9556,6 +9595,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function runProcessBuilder(pb, options) {
     var startedAt = now();
+    var timeoutMs = settingsProbeTimeout(options && options.timeoutMs ? options.timeoutMs : 15000);
     var result = {
       command: String(pb.command()),
       exitCode: -1,
@@ -9580,7 +9620,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       pb.redirectOutput(outFile);
       pb.redirectError(errFile);
       var process = pb.start();
-      var finished = process.waitFor(options && options.timeoutMs ? options.timeoutMs : 15000, TimeUnit.MILLISECONDS);
+      var finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
       if (!finished) {
         process.destroyForcibly();
         try { process.waitFor(2, TimeUnit.SECONDS); } catch (_ignoreProcessBuilderDestroyedWait) {}
@@ -12106,13 +12146,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       authentication = codexRateLimitsAuthentication(options, setup.codexHome,
         scoped && !presenceOnly ? setup.codex.path : "", authentication, bootstrap && bootstrap.authenticationImported === true);
     }
-    if (setup.codex.found && !presenceOnly && authentication.configured === true && trim(setup.codexHome).length) {
+    var authCheckFailed = scoped && !presenceOnly && authentication.configured === true && authentication.check && authentication.check.valid !== true;
+    if (authCheckFailed) {
+      source.error = authentication.check.timedOut ? "Provider settings check timed out" : "Codex authentication check failed";
+      source.discoveryError = source.error;
+    }
+    if (setup.codex.found && !presenceOnly && !authCheckFailed && authentication.configured === true && trim(setup.codexHome).length) {
       try {
         skills = installAgentSkills(options, "codex", setup.codexHome);
         setup = detectCodexRuntime(options);
       } catch (_ignoreCodexSettingsSkills) {}
     }
-    if (setup.codex.found && !presenceOnly && authentication.configured === true) {
+    if (setup.codex.found && !presenceOnly && !authCheckFailed && authentication.configured === true) {
       source.command = setup.codex.path + " debug models";
       var probe = runCommandCaptured([setup.codex.path, "debug", "models"], {
         timeoutMs: intValue(options.settingsTimeoutMs || options.modelsTimeoutMs, 60000, 1000, 180000),
@@ -12132,8 +12177,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return {
       id: "codex",
       label: "Codex",
-      status: setup.codex.found ? "ready" : "missing",
-      ready: setup.codex.found === true,
+      status: authCheckFailed ? "settings_error" : (setup.codex.found ? "ready" : "missing"),
+      ready: !authCheckFailed && setup.codex.found === true,
       runtime: runtime,
       authentication: authentication,
       setup: compactCodexSetup(setup),
@@ -12142,6 +12187,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       source: source,
       defaultModel: defaultModel,
       models: models,
+      catalogLoaded: models.length > 0,
       reasoningMode: "per_model",
       profileSupported: capabilityProfile.supportedProviders.indexOf("codex") >= 0,
       supports: {
@@ -12359,6 +12405,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     if (!defaultOffered) { provider.defaultModel = models[0].id; }
     provider.models = models;
+    provider.catalogLoaded = true;
     provider.reasoningMode = reasoningLevels.length ? "runtime_selectable" : "model_bound";
     provider.supports = provider.supports || {};
     provider.supports.reasoning = reasoningLevels.length > 0;
@@ -12745,6 +12792,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       },
       defaultModel: defaultModel,
       models: models,
+      catalogLoaded: config.exists && config.models.length > 0,
       reasoningMode: "model_bound",
       profileSupported: profileSupported,
       supports: {
@@ -13239,9 +13287,24 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var providers = [];
     // what each provider took, in the timings line of the read (providerMs)
     var providerMs = {};
+    var providerBudgetMs = intValue(options.settingsTimeoutMs, 25000, 1000, 60000);
+    var failedProvider = function (id, started, error, previous) {
+      var timeout = now() - started >= providerBudgetMs || /timed out|timeout/i.test(String(error));
+      var reason = timeout ? "Provider settings check timed out" : "Provider settings check failed";
+      var failed = previous || { id: id, models: [], defaultModel: "" };
+      failed.ready = false;
+      failed.status = "settings_error";
+      // Do not store a failed discovery as a refreshed catalog or expose subprocess output.
+      failed.source = { ok: false, error: reason, discoveryError: reason };
+      return failed;
+    };
     var readProvider = function (id, read) {
       var started = now();
-      providers.push(read());
+      try {
+        providers.push(withinProviderSettingsBudget(providerBudgetMs, read));
+      } catch (error) {
+        providers.push(failedProvider(id, started, error, null));
+      }
       providerMs[id] = now() - started;
     };
     // The Convertigo mode comes first: it is the zero-configuration default.
@@ -13282,8 +13345,25 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       if (!presenceOnly && vibeFamily && currentProvider.ready === true && typeof C8O.agentBridge.discoverVibeSettings === "function") {
         var refreshProviderSettings = gatewayModelCatalogRefreshRequested(options);
         if (refreshProviderSettings || !providerSettingsCacheFresh(currentProvider, settingsCacheMaxAgeMs)) {
-          currentProvider = C8O.agentBridge.discoverVibeSettings(withVibeProfile(options, currentProvider.profile || (normalizeProvider(currentProvider.id) === "convertigo" ? "convertigo" : "mistral")), currentProvider);
+          var spent = Number(providerMs[currentProvider.id] || 0);
+          var started = now() - spent;
+          try {
+            currentProvider = withinProviderSettingsBudget(providerBudgetMs - spent, function () {
+              return C8O.agentBridge.discoverVibeSettings(withVibeProfile(options, currentProvider.profile || (normalizeProvider(currentProvider.id) === "convertigo" ? "convertigo" : "mistral")), currentProvider);
+            });
+          } catch (error) {
+            // A previously loaded catalogue stays usable while its refresh fails.
+            if (currentProvider.catalogLoaded === false || !currentProvider.models || !currentProvider.models.length) {
+              currentProvider = failedProvider(currentProvider.id, started, error, currentProvider);
+            } else {
+              currentProvider.source = currentProvider.source || {};
+              currentProvider.source.discoveryError = "Provider catalog refresh did not finish";
+            }
+          }
         }
+      }
+      if (currentProvider.catalogLoaded === false) {
+        currentProvider = requireCachedProviderConfiguration(currentProvider);
       }
       providers[cachedProviderIndex] = requireProviderAuthentication(currentProvider);
     }
@@ -13623,11 +13703,19 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var send = function(message) { writer.write(JSON.stringify(message));writer.newLine();writer.flush(); };
       send(provider === "claude" ? {type:"control_request",request_id:"metadata-init",request:{subtype:"initialize"}}
         : {id:1,method:"initialize",params:{clientInfo:{name:"ConvertigoQuota",version:"1"},capabilities:null}});
-      var deadline = now() + intValue(options.settingsTimeoutMs,20000,1000,60000);
+      var deadline = now() + settingsProbeTimeout(intValue(options.settingsTimeoutMs,20000,1000,60000));
+      var buffer = "";
       while (now() < deadline && processAlive(process)) {
         if (!reader.ready()) { Thread.sleep(25);continue; }
-        var line = reader.readLine();if (line === null) { break; }
-        var message = parseJsonSafe(line,null);if (!message) { continue; }
+        var character = reader.read();
+        if (character < 0) break;
+        if (character !== 10) {
+          buffer += String.fromCharCode(character);
+          continue;
+        }
+        var message = parseJsonSafe(buffer,null);
+        buffer = "";
+        if (!message) { continue; }
         if (provider === "claude" && message.type === "control_response") {
           var response = message.response || {};
           if (response.subtype !== "success") { break; }
@@ -17131,8 +17219,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   function acpRequest(entry, method, params, timeoutMs) {
+    var boundedTimeout = settingsProbeTimeout(timeoutMs);
     var pending = sendAcpRequest(entry, method, params);
-    return waitForPending(entry, pending, timeoutMs, true);
+    return waitForPending(entry, pending, boundedTimeout, true);
   }
 
   // allowed (optional): which paths may be read; a No Code session reads its user's attachments only

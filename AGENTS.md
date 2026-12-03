@@ -57,13 +57,20 @@ same context.
   status, source type, and the required action; never expose credential values.
   Codex accepts a scoped/user `auth.json` or `OPENAI_API_KEY`. Vibe accepts
   `MISTRAL_API_KEY` from the scoped/user `.vibe/.env` or process environment.
-- Codex auth in an all-provider settings read or `runtimePresenceOnly` read
-  uses local state and the cached app-server verdict. Only full settings
-  scoped to Codex can make a live rate-limits probe. A local expiry or a
-  known 401 means `authentication_required`/`codex_login` before Codex
-  catalog discovery or skills sync. Settings never call `codex doctor`.
-  Explicit setup and login keep their recovery checks. Cover the settings
-  path with `node --test tests/settings_probe_once.test.js`.
+- Settings checks have a per-provider budget (`settingsTimeoutMs`, 25 s by
+  default). The runtime probes, gateway requests and ACP discovery share it.
+  A timed-out provider returns `settings_error` and never invalidates another
+  provider's catalogue. Studio settings read providers in separate requests and
+  contexts, so the first reply does not wait for the other checks. Static model
+  fallbacks report `catalogLoaded: false` until a catalogue is really loaded.
+- Aggregate and presence-only Codex settings use local state and the cached
+  app-server verdict. A full Codex-only read makes at most one rate-limits
+  probe for an expired managed login with a refresh credential. A definitive
+  401/rejected refresh is cached against that credential file's revision and
+  means `authentication_required`/`codex_login`. An expired source is not
+  imported into another home. `CODEX_TEST_BINARY=<absolute path> node --test
+  tests/settings_probe_once.test.js` runs the real Codex refresh fixture, with
+  a synthetic home and a loopback 401.
 - Settings are read with the displayed conversation's id in the request, also
   while its turn runs (a viewer opening it). Settings may only run the periodic
   orphan purge (`cleanupAgentStorage({workspaceRoot})`), never the public

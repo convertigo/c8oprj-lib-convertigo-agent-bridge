@@ -168,3 +168,115 @@ test('expired Codex settings leave the other providers ready without a Codex aut
     assert.deepEqual(commands, ['app-server'], 'a live 401 needs no doctor or model discovery');
   });
 });
+
+test('a rejected refresh of an expired Codex login is reused as connection required', {
+  skip: process.env.CODEX_TEST_BINARY ? false : 'CODEX_TEST_BINARY not set'
+}, async () => {
+  const { rejectedRefresh } = require('./helpers/codex_refresh_fixture');
+  const scratch = path.join(root, '_private', 'codex-refresh-contract');
+  fs.mkdirSync(scratch, { recursive: true });
+  const home = fs.mkdtempSync(path.join(scratch, 'home-'));
+  try {
+    const message = await rejectedRefresh(process.env.CODEX_TEST_BINARY, home);
+    // The local inspection reads only the fixture home. The personal-home fallback is outside this test.
+    const configured = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
+    const decode = value => JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString('utf8'));
+    let liveReads = 0;
+    let cached = null;
+    let catalogueCache = '';
+    const cacheFile = { getParentFile: () => '/test/agents' };
+    const setup = { codex: { found: true, path: '/test/bin/codex' }, codexHome: home, mcp: {} };
+    const inspect = () => {
+      const candidate = { lastModified: () => 1 };
+      const info = withGlobals({ fileHasContent: object => object === candidate,
+        readJsonFile: object => { assert.equal(object, candidate); return configured; } }, () => codexAuthFileState(candidate));
+      assert.equal(info.expired, true);
+      assert.equal(info.hasRefreshToken, true);
+      return { ...authenticationInfo(false, '', 'codex_login', 'expired'), ...info, home };
+    };
+    withGlobals({
+      now: () => Date.now(), decodeJwtPayload: decode, hashShort: value => value,
+      resolveWorkspaceRoot: () => '/test', readCachedRuntimeUpdate: () => cached,
+      cachedRuntimeUpdate: (_key, _options, _root, load) => (cached = { ...load(), durationMs: 1 }),
+      optionsWithRequestFallbacks: options => options,
+      publicAgentCapabilityProfile: () => ({ supportedProviders: ['codex', 'claude'] }), publicAgentCapabilityProfiles: () => [],
+      detectCodexRuntime: () => setup, detectCodexRuntimePresence: () => setup,
+      codexLatestVersion: () => ({}), runtimeUpdateStatus: () => ({ installed: true }),
+      resolveMcpEndpoint: () => '', bootstrapCodexHome: () => ({ ok: true, authenticationImported: false }),
+      inspectCodexAuthentication: inspect,
+      runCommandCaptured: () => assert.fail('a rejected refresh needs no doctor or model discovery'),
+      runtimeUpdateCacheFile: () => cacheFile, readTextFile: () => catalogueCache,
+      acquireFileLock: () => ({ release() {} }), writeTextFile: (_file, value) => { catalogueCache = value; },
+      claudeSettings: options => ({
+        id: 'claude', status: 'ready', ready: true, runtime: { installed: true },
+        authentication: authenticationInfo(true, 'scoped_home', ''),
+        models: options.runtimePresenceOnly ? [] : [{ id: 'claude-model' }], defaultModel: 'claude-model'
+      }),
+      readPersistentAgentPreferences: () => null,
+      cleanupAgentStorage: () => ({ status: 'skipped', removed: [], errors: [] }), windowsRuntimeDiagnostics: () => null,
+      writeStartupTimings: () => {},
+      codexAppServerAuthenticationProbe: () => {
+        liveReads++;
+        return { checked: true, valid: false, unauthorized: false, error: message };
+      }
+    }, () => {
+      const read = options => C8O.agentBridge.settings({ workspaceRoot: '/test', ...options }).providers[0];
+      const descriptor = read({ provider: 'codex' });
+      assert.equal(descriptor.status, 'authentication_required');
+      const rejected = descriptor.authentication;
+      assert.equal(rejected.action, 'codex_login');
+      assert.equal(rejected.check.unauthorized, true);
+      assert.equal(rejected.check.error, undefined);
+      assert.equal(read({ provider: 'claude' }).ready, true);
+      assert.deepEqual(read({ provider: 'claude', runtimePresenceOnly: true }).models.map(model => model.id), ['claude-model']);
+      assert.deepEqual(Object.keys(JSON.parse(catalogueCache).providers), ['claude']);
+      assert.equal(read({ provider: 'codex', refreshUpdateCheck: true }).status, 'authentication_required');
+      assert.equal(read({ provider: 'codex', runtimePresenceOnly: true }).authentication.status, 'expired');
+      assert.equal(liveReads, 1, 'a conclusive 401 is reused for this file revision');
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true });
+  }
+});
+
+test('a timed-out provider does not prevent independent catalogues from being written and read back', () => {
+  let clock = 1000;
+  let serialized = '';
+  const file = { getParentFile: () => '/test/agents' };
+  const read = [];
+  const provider = (id, models) => ({ id, ready: true, status: 'ready', models, defaultModel: models[0]?.id || '',
+    runtime: { installed: true }, authentication: authenticationInfo(true, 'scoped_home', '') });
+  withGlobals({
+    now: () => clock, optionsWithRequestFallbacks: options => options,
+    runtimeUpdateCacheFile: () => file, readTextFile: target => { assert.equal(target, file); return serialized; },
+    acquireFileLock: () => ({ release() {} }), writeTextFile: (_file, value) => { serialized = value; },
+    publicAgentCapabilityProfile: () => ({}), publicAgentCapabilityProfiles: () => [],
+    providerSettingsCacheFresh: () => true,
+    codexSettings: () => {
+      const limit = settingsProbeTimeout(20000);
+      assert.equal(limit, 1000);
+      clock += limit;
+      return provider('codex', [{ id: 'late' }]);
+    },
+    claudeSettings: options => {
+      read.push('claude');
+      assert.equal(settingsProbeTimeout(20000), 1000, 'Claude has its own budget');
+      return provider('claude', options.runtimePresenceOnly ? [] : [{ id: 'claude-model' }]);
+    },
+    vibeSettings: options => provider(options.vibeProfile === 'mistral' ? 'vibe' : 'convertigo', [{ id: 'vibe-model' }]),
+    readPersistentAgentPreferences: () => ({ confirmed: true, provider: 'claude' }),
+    cleanupAgentStorage: () => ({ status: 'skipped', removed: [], errors: [] }), windowsRuntimeDiagnostics: () => null,
+    writeStartupTimings: () => {}
+  }, () => {
+    const result = C8O.agentBridge.settings({ workspaceRoot: '/test', settingsTimeoutMs: 1000 });
+    assert.deepEqual(result.providers.map(p => p.status), ['ready', 'settings_error', 'ready', 'ready']);
+    assert.equal(result.providers[1].source.error, 'Provider settings check timed out');
+    assert.equal(result.defaults.provider, 'claude');
+    assert.deepEqual(Object.keys(JSON.parse(serialized).providers).sort(), ['claude', 'convertigo', 'vibe']);
+    const warmed = C8O.agentBridge.settings({ workspaceRoot: '/test', provider: 'claude', runtimePresenceOnly: true, settingsTimeoutMs: 1000 });
+    assert.deepEqual(warmed.providers[0].models.map(model => model.id), ['claude-model']);
+    assert.equal(warmed.providers[0].ready, true);
+    assert.deepEqual(read, ['claude', 'claude']);
+    assert.equal(settingsProbeTimeout(20000), 20000, 'outside settings the normal limits apply');
+  });
+});
