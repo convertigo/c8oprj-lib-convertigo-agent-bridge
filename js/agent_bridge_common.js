@@ -7941,12 +7941,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var authFailure = lower.indexOf("failed to refresh token") >= 0 ||
       lower.indexOf("please log out and sign in again") >= 0 ||
       lower.indexOf("authentication expired") >= 0 ||
-      lower.indexOf("invalid_grant") >= 0;
+      lower.indexOf("invalid_grant") >= 0 || codexExpiredResponse(lower);
     if (authFailure) {
       authentication.checked = true;
       authentication.checkMethod = "doctor";
-      authentication.status = "expired";
-      return authentication;
+      return rejectCodexAuthentication(authentication);
     }
     var report = parseJsonSafe(probe.stdout, null);
     var checks = report && report.checks ? report.checks : {};
@@ -7972,6 +7971,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     authentication.method = "";
     authentication.action = "codex_login";
     authentication.status = probe.error === "timeout" ? "check_timeout" : (authentication.status === "expired" ? "expired" : "invalid");
+    return authentication;
+  }
+
+  function codexExpiredResponse(text) {
+    return /provided authentication token is expired/i.test(String(text || ""));
+  }
+
+  function rejectCodexAuthentication(authentication) {
+    authentication.configured = false;
+    authentication.status = "expired";
+    authentication.method = "";
+    authentication.action = "codex_login";
     return authentication;
   }
 
@@ -8056,44 +8067,58 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       try { if (errFile !== null) { Files.deleteIfExists(errFile.toPath()); } } catch (_ignoreAuthProbeDelete) {}
     }
     var lower = String(transcript + "\n" + result.error).toLowerCase();
-    result.unauthorized = lower.indexOf("401 unauthorized") >= 0 ||
+    result.unauthorized = !result.valid && (lower.indexOf("401 unauthorized") >= 0 ||
       lower.indexOf("refresh token was revoked") >= 0 ||
       lower.indexOf("failed to refresh token") >= 0 ||
       lower.indexOf("invalid_grant") >= 0 ||
-      lower.indexOf("please log out and sign in again") >= 0;
+      lower.indexOf("please log out and sign in again") >= 0 || codexExpiredResponse(lower));
+    if (result.unauthorized) {
+      result.error = "Codex authentication is expired";
+    }
     result.durationMs = now() - startedAt;
     return result;
   }
 
-  function verifiedCodexAuthentication(options, codexHome, commandPath, forceCheck) {
-    var authentication = codexDoctorAuthentication(options, codexHome, commandPath, forceCheck);
-    if (authentication.configured !== true || !trim(commandPath).length) {
+  function codexRateLimitsAuthentication(options, codexHome, commandPath, authentication, forceCheck) {
+    if (authentication.configured !== true) {
       return authentication;
     }
     var authHome = trim(authentication.home) || trim(codexHome);
-    var cacheOptions = {};
-    options = options || {};
-    for (var key in options) {
-      if (Object.prototype.hasOwnProperty.call(options, key)) {
-        cacheOptions[key] = options[key];
-      }
-    }
-    cacheOptions.updateCheckCacheMs = intValue(options.codexAuthCheckCacheMs, DEFAULT_RUNTIME_UPDATE_CACHE_MS, 60000, 86400000);
-    cacheOptions.refreshUpdateCheck = forceCheck === true || boolValue(options.refreshCodexAuthCheck, false) || boolValue(options.refreshUpdateCheck, false);
+    var workspaceRoot = resolveWorkspaceRoot(options);
     var cacheKey = "codex-auth:" + hashShort(authHome + ":" + String(authentication.updatedAt || 0));
-    var probe = cachedRuntimeUpdate(cacheKey, cacheOptions, resolveWorkspaceRoot(options), function () {
-      return codexAppServerAuthenticationProbe(options, authHome, commandPath);
-    });
+    var probe;
+    if (!trim(commandPath).length) {
+      probe = readCachedRuntimeUpdate(cacheKey, workspaceRoot);
+    } else {
+      var cacheOptions = {
+        updateCheckCacheMs: intValue(options.codexAuthCheckCacheMs, DEFAULT_RUNTIME_UPDATE_CACHE_MS, 60000, 86400000),
+        refreshUpdateCheck: forceCheck === true || boolValue(options.refreshCodexAuthCheck, false) || boolValue(options.refreshUpdateCheck, false)
+      };
+      probe = cachedRuntimeUpdate(cacheKey, cacheOptions, workspaceRoot, function () {
+        return codexAppServerAuthenticationProbe(options, authHome, commandPath);
+      });
+    }
+    if (probe === null) {
+      return authentication;
+    }
     authentication.checked = true;
     authentication.checkMethod = "app-server-rate-limits";
-    authentication.check = probe;
-    if (probe.unauthorized === true) {
-      authentication.configured = false;
-      authentication.status = "expired";
-      authentication.method = "";
-      authentication.action = "codex_login";
+    // Older cache entries may have stored the expiry message without setting unauthorized.
+    if (probe.unauthorized === true || (probe.valid !== true && codexExpiredResponse(probe.error))) {
+      authentication.check = { checked: true, valid: false, unauthorized: true, durationMs: probe.durationMs, cached: probe.cached === true };
+      return rejectCodexAuthentication(authentication);
     }
+    authentication.check = probe;
     return authentication;
+  }
+
+  function verifiedCodexAuthentication(options, codexHome, commandPath, forceCheck) {
+    options = options || {};
+    var authentication = codexDoctorAuthentication(options, codexHome, commandPath, forceCheck);
+    if (!trim(commandPath).length) {
+      return authentication;
+    }
+    return codexRateLimitsAuthentication(options, codexHome, commandPath, authentication, forceCheck);
   }
 
   function vibeEnvHasKey(file, name) {
@@ -12052,7 +12077,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return latest;
   }
 
-  function codexSettings(options) {
+  function codexSettings(options, scoped) {
     options = optionsWithRequestFallbacks(options);
     var capabilityProfile = publicAgentCapabilityProfile(options);
     var presenceOnly = boolValue(options.runtimePresenceOnly, false);
@@ -12060,7 +12085,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var runtime = runtimeUpdateStatus("codex", setup.codex, codexLatestVersion(options, setup), "npm");
     var source = {
       type: presenceOnly ? "presence" : "cli",
-      command: presenceOnly ? String(setup.codex.path || "") : (setup.codex.found ? setup.codex.path + " debug models" : "codex debug models"),
+      command: String(setup.codex.path || ""),
       ok: presenceOnly && setup.codex.found === true,
       exitCode: -1,
       error: "",
@@ -12069,14 +12094,26 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var models = [];
     var bootstrap = null;
     var skills = null;
-    if (setup.codex.found && !presenceOnly) {
+    if (setup.codex.found && !presenceOnly && trim(setup.codexHome).length) {
       try {
-        if (trim(setup.codexHome).length) {
-          bootstrap = bootstrapCodexHome(options, setup.codexHome, resolveMcpEndpoint(options));
-          skills = installAgentSkills(options, "codex", setup.codexHome);
-          setup = detectCodexRuntime(options);
-        }
+        bootstrap = bootstrapCodexHome(options, setup.codexHome, resolveMcpEndpoint(options));
       } catch (_ignoreCodexHomePrepare) {}
+    }
+    // Only a full request scoped to Codex can verify a configured login remotely. An overview
+    // uses local status and the cached verdict so a Codex login cannot hold the other cards.
+    var authentication = inspectCodexAuthentication(setup.codexHome);
+    if (setup.codex.found) {
+      authentication = codexRateLimitsAuthentication(options, setup.codexHome,
+        scoped && !presenceOnly ? setup.codex.path : "", authentication, bootstrap && bootstrap.authenticationImported === true);
+    }
+    if (setup.codex.found && !presenceOnly && authentication.configured === true && trim(setup.codexHome).length) {
+      try {
+        skills = installAgentSkills(options, "codex", setup.codexHome);
+        setup = detectCodexRuntime(options);
+      } catch (_ignoreCodexSettingsSkills) {}
+    }
+    if (setup.codex.found && !presenceOnly && authentication.configured === true) {
+      source.command = setup.codex.path + " debug models";
       var probe = runCommandCaptured([setup.codex.path, "debug", "models"], {
         timeoutMs: intValue(options.settingsTimeoutMs || options.modelsTimeoutMs, 60000, 1000, 180000),
         env: codexRuntimeEnv(options, setup.codexHome)
@@ -12098,7 +12135,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       status: setup.codex.found ? "ready" : "missing",
       ready: setup.codex.found === true,
       runtime: runtime,
-      authentication: verifiedCodexAuthentication(options, setup.codexHome, setup.codex.path, !presenceOnly && bootstrap && bootstrap.authenticationImported === true),
+      authentication: authentication,
       setup: compactCodexSetup(setup),
       bootstrap: bootstrap,
       skills: skills,
@@ -13212,7 +13249,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       readProvider("convertigo", function () { return vibeSettings(withVibeProfile(options, "convertigo")); });
     }
     if (!provider.length || provider === "codex") {
-      readProvider("codex", function () { return codexSettings(options); });
+      readProvider("codex", function () { return codexSettings(options, provider === "codex"); });
     }
     if (!provider.length || provider === "vibe") {
       readProvider("vibe", function () { return vibeSettings(withVibeProfile(options, "mistral")); });

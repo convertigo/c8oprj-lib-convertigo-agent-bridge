@@ -57,6 +57,13 @@ same context.
   status, source type, and the required action; never expose credential values.
   Codex accepts a scoped/user `auth.json` or `OPENAI_API_KEY`. Vibe accepts
   `MISTRAL_API_KEY` from the scoped/user `.vibe/.env` or process environment.
+- Codex auth in an all-provider settings read or `runtimePresenceOnly` read
+  uses local state and the cached app-server verdict. Only full settings
+  scoped to Codex can make a live rate-limits probe. A local expiry or a
+  known 401 means `authentication_required`/`codex_login` before Codex
+  catalog discovery or skills sync. Settings never call `codex doctor`.
+  Explicit setup and login keep their recovery checks. Cover the settings
+  path with `node --test tests/settings_probe_once.test.js`.
 - Settings are read with the displayed conversation's id in the request, also
   while its turn runs (a viewer opening it). Settings may only run the periodic
   orphan purge (`cleanupAgentStorage({workspaceRoot})`), never the public
