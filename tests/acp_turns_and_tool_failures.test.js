@@ -86,3 +86,22 @@ test("Vibe gets no prompt while a turn runs: the Bridge answers busy", () => {
   assert.ok(vibe.lastIndexOf("if (!claimPromptAdmission(entry)) {", guard) > 0, "under the admission gate");
   assert.match(vibe.slice(vibe.lastIndexOf("var busy = ", guard), guard), /status: "busy"/);
 });
+
+test('a failed completion reads journal timing even without an ACP usage update', () => {
+  const entry = fakeEntry();
+  entry.vibeHome = '/managed/vibe';
+  entry.model = 'mistral-large-4';
+  entry.pending.set('3', { method: 'session/prompt' });
+  sandbox.pushEvent(entry, 'turn/start', { requestId: 3 });
+  const save = sandbox.vibeJournalUsage;
+  const reads = [];
+  sandbox.vibeJournalUsage = (...args) => { reads.push(args); };
+  try {
+    sandbox.handleAcpLine(entry, JSON.stringify({ id: 3, error: { code: -32603, message: 'Stream stalled' } }), 'stdout');
+  } finally {
+    sandbox.vibeJournalUsage = save;
+  }
+  assert.deepEqual(reads, [['/managed/vibe', 's1', 'mistral-large-4']]);
+  assert.ok(entry._events.some(event => event.type === 'turn/error'));
+  assert.equal(entry.turnActive, false);
+});

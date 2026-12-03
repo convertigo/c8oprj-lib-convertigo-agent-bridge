@@ -550,7 +550,7 @@ console.log("Vibe image attachment contract OK");
     assert.equal(result.model, "glm-5-2");
     writeLocalVibeConfig("/managed/vibe-home", "http://localhost:18080/convertigo/api/mcp", "glm-5-3",
       { vibeProfile: "convertigo", gatewayModelIds: ["mistral/zai-glm-5-2", "mistral/zai-glm-5-3"] });
-    assert.match(written, /^active_model = "glm-5-3"\napi_timeout = 720\.0\nenable_system_trust_store = true\nauto_compact_threshold = 950000$/m, "GLM 5.3 active: global threshold 950k with system trust");
+    assert.match(written, /^active_model = "glm-5-3"\napi_timeout = 90\.0\napi_stream_idle_timeout = 120\.0\nenable_system_trust_store = true\nauto_compact_threshold = 950000$/m, "GLM 5.3 active: global threshold 950k with system trust");
     assert.match(written, /alias = "glm-5-3"[\s\S]*?auto_compact_threshold = 950000/);
   } finally {
     writeTextFile = originalWrite;
@@ -693,6 +693,7 @@ console.log("Vibe image attachment contract OK");
   ensureDirectory = () => {};
   try {
     writeLocalVibeConfig("/managed/vibe-home", "http://localhost:18080/convertigo/api/mcp", "glm-5-3", {});
+    assert.match(written, /^api_timeout = 90\.0\napi_stream_idle_timeout = 120\.0$/m);
     assert.equal((written.match(/^\[\[providers\]\]$/gm) || []).length, 2, "the native provider is kept next to the new one");
     // Vibe's own models and the browser sign-in stay on the untouched native provider.
     assert.match(written, /^\[\[providers\]\]\nname = "mistral"\n[\s\S]*?^backend = "mistral"$/m);
@@ -923,6 +924,10 @@ console.log("Vibe image attachment contract OK");
   const mcpOf = (value) => vibeConfigIntentSubset(vibeConfigIntent(value), VIBE_CONFIG_MCP_INTENT_KEYS);
   assert.equal(mcpOf(Object.assign({}, base, { gatewayModels: "glm-5-3", providerNames: "mistral" })), mcpOf(base),
     "a model or provider change leaves the cached tool catalog usable");
+  const previous = Object.assign({}, base, { modelConfigRevision: "gateway-output-cap-v3" });
+  const next = Object.assign({}, base, { modelConfigRevision: VIBE_MODEL_CONFIG_REVISION });
+  assert.notEqual(vibeConfigIntent(previous), vibeConfigIntent(next), "existing homes rewrite once");
+  assert.equal(mcpOf(previous), mcpOf(next), "the timeout change keeps the cached tool catalog");
   assert.notEqual(mcpOf(Object.assign({}, base, { revealMode: true })), mcpOf(base));
 
   // The reuse check compares booleans on both sides: `"".length && true` is the number 0.

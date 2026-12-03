@@ -516,7 +516,7 @@ for (const python of runtimePythons) {
       });
       assert.equal(result.status, 0, result.stderr);
       const actual = JSON.parse(result.stdout);
-      assert.ok(['3.0.4', '3.1.0'].includes(actual.version));
+      assert.ok(['3.0.4', '3.1.0', '3.1.5'].includes(actual.version));
       const response = id => JSON.stringify({ jsonrpc: '2.0', id, result: actual.response });
       const entry = turn(7);
       play(entry, [...actual.printed.map(JSON.stringify), response(7)]);

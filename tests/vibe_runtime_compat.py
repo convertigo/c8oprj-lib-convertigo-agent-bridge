@@ -37,6 +37,9 @@ assert "default_agent" not in config_data
 config = VibeConfigSchema.model_validate(config_data)
 assert config.enable_system_trust_store is True
 assert config.active_model == request["model"]
+assert config.api_timeout == 90.0
+if version("mistral-vibe").startswith("3.1."):
+    assert config.api_stream_idle_timeout == 120.0
 
 
 def message(text):

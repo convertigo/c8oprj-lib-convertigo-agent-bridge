@@ -79,10 +79,20 @@ def _install_gateway_budget_hook():
         pass
 
 
-# The Agent Bridge also puts this folder first on PYTHONPATH of an unconfined vibe-acp on the gateway, for the budget
-# hook only (C8O_SANDBOX_MOVES=0): the move fallback stays for the confined ones.
+def _install_request_timing_hook():
+    if os.environ.get("C8O_VIBE_REQUEST_TIMINGS") != "1":
+        return
+    try:
+        import c8o_vibe_request_timings
+        c8o_vibe_request_timings.install()
+    except Exception:
+        pass
+
+
+# Unconfined vibe-acp loads the observational hooks with C8O_SANDBOX_MOVES=0.
 if os.environ.get("C8O_SANDBOX_MOVES") != "0":
     os.rename = _falling_back(_rename)
     os.replace = _falling_back(_replace)
 _install_gateway_budget_hook()
+_install_request_timing_hook()
 _run_hidden_sitecustomize()

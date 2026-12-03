@@ -597,7 +597,7 @@
         stopEntry(existing, true);
         existing = null;
       } else if (vibeRuntimeCatalogNeedsRestart(existing, requestedModel)) {
-        // A metadata refresh can expose a model absent from this resident ACP catalog.
+        // Managed config changes or a model absent from the ACP catalog require a new process.
         // Reuse the session when supported; no runtime download/install is required.
         if (!trim(options.sessionId || options.externalSessionId || options.vibeSessionId).length) {
           options.sessionId = trim(existing.sessionId);
@@ -605,7 +605,7 @@
         pushEvent(existing, "warning", {
           phase: "session/config",
           reason: "model_catalog_changed",
-          message: "Vibe must restart to apply the refreshed model capabilities."
+          message: "Vibe must restart to apply the updated runtime configuration or model capabilities."
         });
         stopEntry(existing, true);
         existing = null;
@@ -809,9 +809,7 @@
     if (isolationRefusal !== null) {
       return isolationRefusal;
     }
-    if (isConvertigoGatewayProfile(options)) {
-      applyGatewayBudgetHook(env, noCodeSandbox);
-    }
+    applyVibePythonHooks(env, noCodeSandbox, isConvertigoGatewayProfile(options));
     startupMark("sandbox");
     // The Convertigo MCP this session will read its tools from, probed before Vibe starts: Vibe resolves its servers
     // once, at the start of the session. A start waits a little for it; past that, the process starts marked and its

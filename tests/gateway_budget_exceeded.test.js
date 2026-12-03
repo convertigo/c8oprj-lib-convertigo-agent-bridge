@@ -146,29 +146,34 @@ test("Vibe: the hook's stderr marker turns its rate-limited prompt error into th
   assert.equal(other.gatewayBudgetRefusal.scope, "unknown");
 });
 
-test("a Vibe on the gateway gets the budget hook, an unconfined one without the confined move fallback", () => {
+test("both Vibe profiles get stream timing and only the gateway gets the budget hook", () => {
   const saved = sandbox.confinedPythonPath;
   const savedFile = sandbox.File;
   sandbox.confinedPythonPath = () => "/bridge/sandbox/python";
   sandbox.File = { pathSeparator: ":" };
   try {
     const env = { PYTHONPATH: "/x" };
-    assert.equal(sandbox.applyGatewayBudgetHook(env, null), true);
+    assert.equal(sandbox.applyVibePythonHooks(env, null, true), true);
     assert.equal(env.C8O_GATEWAY_BUDGET_HOOK, "1");
+    assert.equal(env.C8O_VIBE_REQUEST_TIMINGS, "1");
     assert.equal(env.C8O_SANDBOX_MOVES, "0");
     assert.equal(env.PYTHONPATH, "/bridge/sandbox/python:/x");
     const confined = { PYTHONPATH: "/bridge/sandbox/python" };
-    sandbox.applyGatewayBudgetHook(confined, { confined: true, pythonPath: "/bridge/sandbox/python" });
+    sandbox.applyVibePythonHooks(confined, { confined: true, pythonPath: "/bridge/sandbox/python" }, true);
     assert.equal(confined.C8O_SANDBOX_MOVES, undefined, "a confined one keeps the move fallback");
     assert.equal(confined.PYTHONPATH, "/bridge/sandbox/python", "already on its path");
+    const direct = {};
+    assert.equal(sandbox.applyVibePythonHooks(direct, null, false), true);
+    assert.equal(direct.C8O_VIBE_REQUEST_TIMINGS, "1");
+    assert.equal(direct.C8O_GATEWAY_BUDGET_HOOK, undefined);
     sandbox.confinedPythonPath = () => "";
-    assert.equal(sandbox.applyGatewayBudgetHook({}, null), false, "without the module, Vibe as it is");
+    assert.equal(sandbox.applyVibePythonHooks({}, null, true), false, "without the module, Vibe as it is");
   } finally {
     sandbox.confinedPythonPath = saved;
     sandbox.File = savedFile;
   }
   assert.match(fs.readFileSync(path.join(root, "js/agent_bridge_vibe.js"), "utf8"),
-    /if \(isConvertigoGatewayProfile\(options\)\) \{\n\s+applyGatewayBudgetHook\(env, noCodeSandbox\);/);
+    /applyVibePythonHooks\(env, noCodeSandbox, isConvertigoGatewayProfile\(options\)\);/);
 });
 
 test("Codex: an error it retries itself does not end the turn; its final error does", () => {
@@ -307,7 +312,7 @@ test("Vibe's own retry loop gives up at once on a budget refusal and keeps retry
     "    return httpx2.HTTPStatusError('Client error', request=req, response=httpx2.Response(status, request=req, content=text.encode()))",
     "fixtures = json.loads(input())",
     "calls = {'n': 0}",
-    "async def attempt():",
+    "async def attempt(*_provider_attempt):",
     "    calls['n'] += 1",
     "    raise err(429, fixtures['member'])",
     "async def main():",

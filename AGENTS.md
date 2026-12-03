@@ -1052,7 +1052,7 @@ Before changing the managed runtime line, set `VIBE_TEST_PYTHONS` to a JSON arra
 Python executables for the previous and new installed runtimes, then run that
 test. It validates the generated `mistral` and `convertigo` configurations and
 feeds their actual ACP serializers through the turn handler, entirely offline.
-The current matrix covers 3.0.4 and 3.1.0; it does not replace live model tests.
+The runtime fixtures accept 3.0.4, 3.1.0 and 3.1.5. Live model behavior needs a separate check.
 
 ## Vibe turns ending on a tool error
 
@@ -1071,10 +1071,23 @@ containing such an error as failed. Do not treat an application result's ordinar
 
 Usage state v3 / metrics v2 retains bounded `modelRequests` (1000 rows) with observed journal start/end,
 duration and available input/cached/output/reasoning tokens. Prompt text and tool arguments never enter these rows.
-First-token and provider-latency fields remain null unless the provider reports them; journal boundaries are
-labelled `journal_boundary` and are not provider latency. Request details travel in explicit exports, not every
-usage update. Migration rereads retained journal segments and preserves the previous metrics snapshot.
-Run `node --test tests/vibe_mcp_metrics.test.js` and `tests/agent_quota.test.js` after changing this contract.
+Both managed Vibe profiles use `api_timeout = 90.0` and `api_stream_idle_timeout = 120.0`.
+The 3.1 Unified Harness applies the first value before any output and the second after output starts.
+Vibe owns the one stall retry. Keep an idle margin for providers that may buffer tool arguments.
+`VIBE_MODEL_CONFIG_REVISION` migrates existing homes and restarts resident processes before reuse.
+The MCP catalogue stays cached for a timeout-only change.
+
+The managed Python hook `c8o_vibe_request_timings.py` observes Vibe's stream guard start and first output
+(text, reasoning or tool fragments). Before the journal result, it saves only the action ID and attempt
+timestamps in the session's `convertigo-request-timings/` folder. `convertigo-usage.json` joins on the
+journal action ID, including on prompt settlement when a failure may omit the usage update.
+Rows with `timingSource: vibe_stream_guard` use the last attempt's timing and include
+`attempts` for retries. Timestamps are epoch milliseconds and `timeToFirstTokenMs` uses a monotonic clock.
+The hook supplies no provider-side latency. With older journals or a runtime without the hook, the start
+and end still use the observed journal boundaries (`journal_boundary`) and missing first-output fields stay null.
+Request details travel in explicit exports. Migration rereads retained journal segments and preserves the
+previous metrics snapshot. Run `node --test tests/vibe_mcp_metrics.test.js tests/agent_quota.test.js` and the
+installed-runtime tests with the pinned Vibe Python.
 
 Printed `todo({...})` calls are recognized too. After bounded nudges fail, the turn ends with
 `incomplete:true` and `PRINTED_TOOL_CALL`, and emits a progress diagnostic; it never executes printed arguments.
