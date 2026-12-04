@@ -773,6 +773,13 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   `node --test tests/vibe_process_guards.test.js`.
 - Python/Vibe setup is separate from Codex setup. Keep the shared helper logic in
   `agent_bridge_common.js` and provider-specific behavior in the provider files.
+- The `bash` tool of a Studio Vibe home runs `/bin/bash`: `syncVibeBashShell`,
+  last step of the home setup, writes `shell = "/bin/bash"` in the
+  `[tools.bash]` table the Legacy setup or the Flow facade wrote (never a new
+  table) outside Windows and when `/bin/bash` is executable. Without it Vibe takes the first of zsh, bash and sh on the PATH,
+  and zsh fails bash scripts (`[ "$a" == "$b" ]`: « == not found »). A `shell`
+  already in the table is kept; No Code homes are unchanged. Cover with
+  `node --test tests/vibe_bash_shell.test.js`.
 
 ## Convertigo MCP missing at a Vibe session start
 

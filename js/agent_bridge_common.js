@@ -4781,6 +4781,63 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return report;
   }
 
+  // The shell of the Vibe `bash` tool in a Studio home. Without one, Vibe runs the first of zsh, bash and sh found on
+  // the PATH, and zsh, the macOS login shell, reads a word starting with `=` as a command path (its EQUALS option):
+  // `[ "$a" == "$b" ]` fails with « == not found ». Windows keeps the choice of Vibe.
+  var VIBE_BASH_SHELL = "/bin/bash";
+
+  function vibeBashShell() {
+    try {
+      return !isWindows() && new File(VIBE_BASH_SHELL).canExecute() === true ? VIBE_BASH_SHELL : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // config.toml with `shell` in its [tools.bash] table; a `shell` already there is kept. Without that table (both the
+  // Legacy setup and the Flow facade write it, with its permission) nothing is added: a table holding only the shell
+  // would stop them adding the permission, and another spelling of the table would be declared twice.
+  function mergeVibeBashShell(text, shell) {
+    var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    if (!trim(shell).length) {
+      return source;
+    }
+    var line = 'shell = "' + tomlString(shell) + '"';
+    var header = /^[ \t]*\[[ \t]*tools[ \t]*\.[ \t]*"?bash"?[ \t]*\][ \t]*(#.*)?$/m.exec(source);
+    if (header === null) {
+      return source;
+    }
+    var bodyAt = header.index + header[0].length;
+    var next = source.substring(bodyAt).search(/^[ \t]*\[/m);
+    var body = next < 0 ? source.substring(bodyAt) : source.substring(bodyAt, bodyAt + next);
+    if (/^[ \t]*"?shell"?[ \t]*=/m.test(body)) {
+      return source;
+    }
+    return source.substring(0, bodyAt) + "\n" + line + source.substring(bodyAt);
+  }
+
+  function syncVibeBashShell(options, vibeHome, report) {
+    if (report.ok !== true || boolValue(options && options.dryRun, false)) {
+      return report;
+    }
+    try {
+      var configFile = new File(vibeHome, "config.toml");
+      if (configFile.isFile()) {
+        var config = String(readTextFile(configFile));
+        var merged = mergeVibeBashShell(config, vibeBashShell());
+        if (merged !== config.replace(/\r\n?/g, "\n")) {
+          writeTextFile(configFile, merged);
+          report.generated.push("config.toml (bash shell)");
+        }
+      }
+    } catch (e) {
+      report.ok = false;
+      report.error = String(e);
+      report.message = "Unable to set the shell of the Vibe home";
+    }
+    return report;
+  }
+
   function vibeFlowFacadeAgents(flowMcpEndpoint) {
     return [
       "# Convertigo Vibe Workspace (Flow)",
@@ -7606,7 +7663,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var studioMcpEndpoint = resolveMcpEndpoint(options);
       if (vibeFlowFacade(studioMcpEndpoint, options)) {
         // a facade home has no c8o: a home that had it loses it
-        return syncVibeFlowCli(options, new File(home), studioMcpEndpoint, setupVibeFlowFacadeHome(options, new File(home), studioMcpEndpoint));
+        return syncVibeBashShell(options, new File(home),
+          syncVibeFlowCli(options, new File(home), studioMcpEndpoint, setupVibeFlowFacadeHome(options, new File(home), studioMcpEndpoint)));
       }
       var studioReport = setupVibeFromMcpProject(options, new File(home), vibeLegacyMcpEndpoint(studioMcpEndpoint));
       // Flow by c8o (flowCliMode), whose home the Flow pack leaves without the Flow MCP server, or its removal; each
@@ -7614,7 +7672,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       studioReport = syncVibeFlowCli(options, new File(home), studioMcpEndpoint, studioReport);
       studioReport = syncVibeFlowPack(options, new File(home), studioMcpEndpoint, studioReport);
       // the conversation's edit profile, after both: it narrows what they allow
-      return syncVibeEditProfile(options, new File(home), studioReport);
+      return syncVibeBashShell(options, new File(home), syncVibeEditProfile(options, new File(home), studioReport));
     }
     report.attempted = true;
     try {

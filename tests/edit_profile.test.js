@@ -165,7 +165,7 @@ test('the instructions of a profile are a section of AGENTS.md, before the compa
 
 test('the Studio home is set up with the profile after _setupVibe and the Flow pack, and the start sequences pass it', () => {
   const common = fs.readFileSync(path.join(root, 'js/agent_bridge_common.js'), 'utf8');
-  assert.match(common, /studioReport = syncVibeFlowPack\(options, new File\(home\), studioMcpEndpoint, studioReport\);\n\s+\/\/ [^\n]+\n\s+return syncVibeEditProfile\(options, new File\(home\), studioReport\);/);
+  assert.match(common, /studioReport = syncVibeFlowPack\(options, new File\(home\), studioMcpEndpoint, studioReport\);\n\s+\/\/ [^\n]+\n\s+return syncVibeBashShell\(options, new File\(home\), syncVibeEditProfile\(options, new File\(home\), studioReport\)\);/);
   const vibe = fs.readFileSync(path.join(root, 'js/agent_bridge_vibe.js'), 'utf8');
   assert.match(vibe, /editProfile: options\.editProfile,/);
   assert.match(vibe, /intentFields\.editProfile = conversationEditProfile\(options\);/);
