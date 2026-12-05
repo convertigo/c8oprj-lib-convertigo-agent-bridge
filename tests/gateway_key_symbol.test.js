@@ -201,6 +201,43 @@ test("without a key file, clearing the symbol or giving it a bad value takes the
   assert.equal(bench.env(home).key, "");
 });
 
+test("the gateway model list is read again at once with a rotated key, and its cache keeps a fingerprint, never the key", () => {
+  const bench = load({ symbols: { [SYMBOL]: SYMBOL_KEY } });
+  const { sandbox } = bench;
+  const cacheFile = new sandbox.File("/ws/agents/convertigo/gateway-models.json");
+  const fetches = [];
+  sandbox.convertigoGatewayModelsCacheFile = () => cacheFile;
+  sandbox.fetchConvertigoGatewayModelIds = (_options, key) => { fetches.push(key); return key === "rejected" ? [] : ["mistral/mistral-large-4"]; };
+  sandbox.probeGatewayModelEfforts = () => ["medium"];
+  const url = sandbox.convertigoGatewayUrl({});
+  assert.deepEqual(Array.from(sandbox.convertigoGatewayModelNames({}, "")), ["mistral/mistral-large-4"]);
+  assert.deepEqual(fetches, [SYMBOL_KEY], "read with the symbol's key");
+  const written = JSON.parse(bench.disk.get(cacheFile.p));
+  assert.equal(written.url, url);
+  assert.equal(written.keySha, sandbox.gatewayKeyFingerprint(SYMBOL_KEY));
+  for (const secret of SECRETS) { assert.doesNotMatch(bench.disk.get(cacheFile.p), new RegExp(secret)); }
+  // fresh cache, same key: no new read
+  sandbox.convertigoGatewayModelNames({}, "");
+  assert.equal(fetches.length, 1);
+  // rotated: read again at once with the new key
+  bench.symbols[SYMBOL] = ROTATED_KEY;
+  sandbox.convertigoGatewayModelNames({}, "");
+  assert.deepEqual(fetches.slice(1), [ROTATED_KEY]);
+  assert.equal(JSON.parse(bench.disk.get(cacheFile.p)).keySha, sandbox.gatewayKeyFingerprint(ROTATED_KEY));
+  // a cache written before this mark (no keySha) keeps its five minutes
+  bench.disk.set(cacheFile.p, JSON.stringify({ url, at: Date.now(), models: ["mistral/mistral-large-4"] }));
+  bench.symbols[SYMBOL] = SYMBOL_KEY;
+  sandbox.convertigoGatewayModelNames({}, "");
+  assert.equal(fetches.length, 2);
+  // per-user keys share the list: no fingerprint of a user's key is written
+  const perUser = load({ studio: false, userKeys: true, store: { [HANDLE]: bundle() } });
+  perUser.sandbox.convertigoGatewayModelsCacheFile = () => new perUser.sandbox.File("/ws/agents/convertigo/gateway-models.json");
+  perUser.sandbox.fetchConvertigoGatewayModelIds = () => ["mistral/mistral-large-4"];
+  perUser.sandbox.probeGatewayModelEfforts = () => ["medium"];
+  perUser.sandbox.convertigoGatewayModelNames(Object.assign({ gatewayKeyHandle: HANDLE }, NOCODE), "");
+  assert.equal(JSON.parse(perUser.disk.get("/ws/agents/convertigo/gateway-models.json")).keySha, "");
+});
+
 test("the key never reaches a log, a report or an answer", () => {
   const bench = load({ symbols: { [SYMBOL]: SYMBOL_KEY } });
   const home = "/ws/agents/vibe/homes-convertigo/users/ann";

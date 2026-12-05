@@ -379,7 +379,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var cached = JSON.parse(readTextFile(file));
       if (trim(cached.url) !== convertigoGatewayUrl(options)) { return null; }
       var names = normalizeGatewayModelIds(cached.models);
-      return names.length ? { models: names, at: Number(cached.at) || 0, efforts: cached.efforts && typeof cached.efforts === "object" ? cached.efforts : {},
+      return names.length ? { models: names, at: Number(cached.at) || 0, keySha: trim(cached.keySha), efforts: cached.efforts && typeof cached.efforts === "object" ? cached.efforts : {},
         effortsAt: cached.effortsAt && typeof cached.effortsAt === "object" ? cached.effortsAt : {} } : null;
     } catch (_ignoreGatewayCacheRead) {
       return null;
@@ -1534,8 +1534,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (listed.length) { return listed; }
     var cached = readConvertigoGatewayModelsCache(options);
     if (boolValue(options.runtimePresenceOnly, false)) { return cached !== null ? cached.models : [CONVERTIGO_LLM_GATEWAY_MODEL]; }
-    if (!gatewayModelCatalogRefreshRequested(options) && cached !== null && now() - cached.at < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) { return cached.models; }
     var apiKey = boolValue(options.dryRun, false) ? "" : convertigoGatewayApiKey(options, vibeHome);
+    // The server key's fingerprint goes with the list: a list read with another key (the symbol rotated, the key file
+    // replaced) is read again at once, so a refused key shows in the settings. Per-user keys share the list (no mark).
+    var serverKeySha = apiKey.length && !userGatewayKeysOn(options) ? gatewayKeyFingerprint(apiKey) : "";
+    var keyChanged = cached !== null && trim(cached.keySha).length > 0 && serverKeySha.length > 0 && trim(cached.keySha) !== serverKeySha;
+    if (!gatewayModelCatalogRefreshRequested(options) && !keyChanged && cached !== null && now() - cached.at < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) { return cached.models; }
     if (apiKey.length) {
       var fetched = fetchConvertigoGatewayModelIds(options, apiKey);
       if (fetched.length) {
@@ -1561,7 +1565,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
           var cacheFile = convertigoGatewayModelsCacheFile(options);
           if (cacheFile !== null) {
             ensureDirectory(cacheFile.getParentFile());
-            writeTextFile(cacheFile, JSON.stringify({ url: convertigoGatewayUrl(options), at: now(), models: fetched, efforts: efforts, effortsAt: effortsAt }));
+            writeTextFile(cacheFile, JSON.stringify({ url: convertigoGatewayUrl(options), at: now(), keySha: serverKeySha, models: fetched, efforts: efforts, effortsAt: effortsAt }));
           }
         } catch (_ignoreGatewayCacheWrite) {}
         return fetched;
