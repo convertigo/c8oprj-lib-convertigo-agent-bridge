@@ -567,6 +567,8 @@
       var requestedGatewayKeyFingerprint = userGatewayKeysOn(options) && runtimeUsesGateway("vibe", options)
         ? userGatewayCredential(options).fingerprint : "";
       var gatewayKeyChanged = trim(existing.gatewayKeyFingerprint) !== requestedGatewayKeyFingerprint;
+      // the server's key (agentbridge.gateway.apikey.secret, the key file) changed since this process started
+      var serverKeyChanged = !gatewayKeyChanged && serverGatewayKeyChanged(existing, "vibe", options);
       if (requestedMcpTokenFingerprint.length
           && trim(existing.mcpBearerTokenFingerprint) !== requestedMcpTokenFingerprint) {
         pushEvent(existing, "warning", {
@@ -575,14 +577,15 @@
         });
         stopEntry(existing, true);
         existing = null;
-      } else if (gatewayKeyChanged) {
+      } else if (gatewayKeyChanged || serverKeyChanged) {
         if (!trim(options.sessionId || options.externalSessionId || options.vibeSessionId).length) {
           options.sessionId = trim(existing.sessionId);
         }
         pushEvent(existing, "warning", {
           phase: "gateway/key",
           reason: "gateway_key_changed",
-          message: "Vibe restarts on this conversation with the current Tigo key of its user."
+          message: serverKeyChanged ? "Vibe restarts on this conversation with the current Tigo key of the server."
+            : "Vibe restarts on this conversation with the current Tigo key of its user."
         });
         stopEntry(existing, true);
         existing = null;
@@ -842,6 +845,7 @@
     entry.userGatewayKeys = userGatewayKey.on;
     entry.unsetEnv = userGatewayKey.unset;
     rememberEntryGatewayKey(entry, options);
+    entry.serverGatewayKeyFingerprint = serverGatewayKeyFingerprint("vibe", options, vibeHome);
     entry.noCodeAccess = noCodeAccessOptions(options);
     entry.workspaceRoot = setup.setup.workspaceRoot;
     entry.convertigoRevealMode = revealModeEnabled(options, null);

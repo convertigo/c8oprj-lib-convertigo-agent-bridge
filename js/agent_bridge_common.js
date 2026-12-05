@@ -2166,6 +2166,23 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return false;
   }
 
+  // The fingerprint of the server's gateway key an agent on the gateway would start with now: "" with per-user keys
+  // (gatewayKeyFingerprint follows them) or off the gateway, "none" without a key. A running process started with another
+  // one (agentbridge.gateway.apikey.secret rotated or cleared, the key file replaced) restarts on its conversation, as for
+  // a user's new key: it read its key once, at its start.
+  function serverGatewayKeyFingerprint(provider, options, vibeHome) {
+    if (userGatewayKeysOn(options) || !runtimeUsesGateway(provider, options)) {
+      return "";
+    }
+    var key = convertigoGatewayApiKey(options, vibeHome);
+    return key.length ? gatewayKeyFingerprint(key) : "none";
+  }
+
+  function serverGatewayKeyChanged(entry, provider, options) {
+    var started = trim(entry && entry.serverGatewayKeyFingerprint);
+    return started.length > 0 && started !== serverGatewayKeyFingerprint(provider, options, trim(entry.vibeHome));
+  }
+
   // On a multi-user server an agent must not read another agent's /proc/<pid>/environ, where the per-user key is. The
   // Landlock helper gives a confined process /proc/self and the system-wide files only, and Landlock refuses ptrace
   // (hence /proc/<pid>/environ) across domains. An unconfined process of the engine's user reads every agent's

@@ -2231,6 +2231,8 @@
       // per-user keys: a new key of the user restarts the process that holds the old one in its environment
       var gatewayKeyChanged = trim(existing.gatewayKeyFingerprint) !== (userGatewayKeysOn(options) && runtimeUsesGateway("claude", options)
         ? userGatewayCredential(options).fingerprint : "");
+      // the server's key (agentbridge.gateway.apikey.secret, the key file) changed since this process started
+      gatewayKeyChanged = gatewayKeyChanged || serverGatewayKeyChanged(existing, "claude", options);
       // the Studio went read only, or left it: the tools the process offers change (claudeDisallowedTools)
       var readOnlyChanged = studioReadOnlyProfile(existing.skillProfile) !== (existing.studioReadOnly === true);
       if (mcpTokenChanged || revealModeChanged || modelChanged || effortChanged || readOnlyChanged || viewerChanged || gatewayKeyChanged) {
@@ -2240,9 +2242,11 @@
             : (revealModeChanged ? "Claude Code must restart to update Convertigo reveal mode."
               : (viewerChanged ? "Claude Code must restart to refresh the managed Playwright MCP viewer endpoint."
                 : (readOnlyChanged ? "Claude Code must restart to apply the Studio's read-only mode to its file and shell tools."
-                  : "Claude Code must restart to apply the requested model or effort."))),
+                  : (gatewayKeyChanged && !modelChanged && !effortChanged ? "Claude Code restarts with the current Tigo key."
+                    : "Claude Code must restart to apply the requested model or effort.")))),
           provider: "claude",
-          reason: mcpTokenChanged ? "mcp_token_renewed" : (revealModeChanged ? "reveal_mode_changed" : (viewerChanged ? "playwright_endpoint_changed" : (readOnlyChanged ? "read_only_changed" : "model_changed"))),
+          reason: mcpTokenChanged ? "mcp_token_renewed" : (revealModeChanged ? "reveal_mode_changed" : (viewerChanged ? "playwright_endpoint_changed" : (readOnlyChanged ? "read_only_changed"
+            : (gatewayKeyChanged && !modelChanged && !effortChanged ? "gateway_key_changed" : "model_changed")))),
           previousEndpoint: activePlaywrightCdpEndpoint,
           requestedEndpoint: requestedPlaywrightCdpEndpoint
         });
@@ -2368,6 +2372,7 @@
     entry.userGatewayKeys = userGatewayKey.on;
     entry.unsetEnv = userGatewayKey.unset;
     rememberEntryGatewayKey(entry, options);
+    entry.serverGatewayKeyFingerprint = serverGatewayKeyFingerprint("claude", options, "");
     entry.mcpEndpoint = resolveMcpEndpoint(options);
     entry.mcpConfigFile = setup.setup.mcp && setup.setup.mcp.path ? setup.setup.mcp.path : "";
     entry.viewerDebugPort = intValue(options.viewerDebugPort, 0, 0, 65535);

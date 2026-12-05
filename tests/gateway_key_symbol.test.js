@@ -238,6 +238,37 @@ test("the gateway model list is read again at once with a rotated key, and its c
   assert.equal(JSON.parse(perUser.disk.get("/ws/agents/convertigo/gateway-models.json")).keySha, "");
 });
 
+test("a running agent restarts on its conversation once the server key changed, as for a user's new key", () => {
+  const bench = load({ symbols: { [SYMBOL]: SYMBOL_KEY }, fileKey: "" });
+  const { sandbox } = bench;
+  const VIBE = { vibeProfile: "convertigo", provider: "vibe" };
+  const CLAUDE = { provider: "claude", model: "mistral/mistral-large-4" };
+  const started = { serverGatewayKeyFingerprint: sandbox.serverGatewayKeyFingerprint("vibe", VIBE, ""), vibeHome: "" };
+  assert.equal(started.serverGatewayKeyFingerprint, sandbox.gatewayKeyFingerprint(SYMBOL_KEY));
+  assert.equal(sandbox.serverGatewayKeyChanged(started, "vibe", VIBE), false, "same key: the process goes on");
+  const claudeStarted = { serverGatewayKeyFingerprint: sandbox.serverGatewayKeyFingerprint("claude", CLAUDE, "") };
+  bench.symbols[SYMBOL] = ROTATED_KEY;
+  assert.equal(sandbox.serverGatewayKeyChanged(started, "vibe", VIBE), true, "rotated");
+  assert.equal(sandbox.serverGatewayKeyChanged(claudeStarted, "claude", CLAUDE), true, "Claude Code on a gateway model");
+  bench.symbols[SYMBOL] = "";
+  assert.equal(sandbox.serverGatewayKeyFingerprint("vibe", VIBE, ""), "none");
+  assert.equal(sandbox.serverGatewayKeyChanged(started, "vibe", VIBE), true, "cleared without a key file: the old key stops too");
+  // not concerned: a process started before this mark, Vibe on Mistral, Claude Code on its own sign-in, per-user keys
+  assert.equal(sandbox.serverGatewayKeyChanged({}, "vibe", VIBE), false);
+  assert.equal(sandbox.serverGatewayKeyFingerprint("vibe", { vibeProfile: "mistral", provider: "vibe" }, ""), "");
+  assert.equal(sandbox.serverGatewayKeyFingerprint("claude", { provider: "claude", model: "claude-sonnet-5-5" }, ""), "");
+  const perUser = load({ studio: false, userKeys: true, symbols: { [SYMBOL]: SYMBOL_KEY }, store: { [HANDLE]: bundle() } });
+  assert.equal(perUser.sandbox.serverGatewayKeyFingerprint("vibe", Object.assign({ gatewayKeyHandle: HANDLE }, NOCODE), ""), "");
+  assert.equal(perUser.symbolReads.length, 0);
+  // where the runtimes record and compare it
+  const vibe = fs.readFileSync(path.join(root, "js/agent_bridge_vibe.js"), "utf8");
+  const claude = fs.readFileSync(path.join(root, "js/agent_bridge_claude.js"), "utf8");
+  assert.match(vibe, /entry\.serverGatewayKeyFingerprint = serverGatewayKeyFingerprint\("vibe", options, vibeHome\);/);
+  assert.match(vibe, /var serverKeyChanged = !gatewayKeyChanged && serverGatewayKeyChanged\(existing, "vibe", options\);/);
+  assert.match(claude, /entry\.serverGatewayKeyFingerprint = serverGatewayKeyFingerprint\("claude", options, ""\);/);
+  assert.match(claude, /gatewayKeyChanged = gatewayKeyChanged \|\| serverGatewayKeyChanged\(existing, "claude", options\);/);
+});
+
 test("the key never reaches a log, a report or an answer", () => {
   const bench = load({ symbols: { [SYMBOL]: SYMBOL_KEY } });
   const home = "/ws/agents/vibe/homes-convertigo/users/ann";

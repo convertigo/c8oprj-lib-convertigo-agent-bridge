@@ -192,7 +192,7 @@ test("every runtime applies it: start refusals, restart on a new key, key kept o
   assert.match(vibe, /var gatewayKeyRefusal = userGatewayKeyRefusal\(options, "vibe"\);/);
   assert.match(vibe, /var isolationRefusal = userGatewayKeyIsolationRefusal\(options, "vibe", noCodeSandbox\);/);
   assert.match(vibe, /var userGatewayKey = applyUserGatewayKey\(env, options, "vibe"\);/);
-  assert.match(vibe, /\} else if \(gatewayKeyChanged\) \{[\s\S]{0,400}reason: "gateway_key_changed"/);
+  assert.match(vibe, /\} else if \(gatewayKeyChanged \|\| serverKeyChanged\) \{[\s\S]{0,400}reason: "gateway_key_changed"/);
   assert.match(vibe, /var gatewayKeyRefusal = userGatewayKeyRefusal\(entryGatewayKeyOptions\(entry, options\), "vibe"\);/, "at each prompt");
   assert.match(vibe, /\? userGatewayCredential\(entryGatewayKeyOptions\(entry, deps\.options\)\)\.key/, "image description on the user's key");
   const claude = read("js/agent_bridge_claude.js");
