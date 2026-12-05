@@ -2312,7 +2312,7 @@
           ok: false,
           status: "error",
           phase: "setup",
-          error: "The Convertigo agent key is required to run Claude Code on the gateway model " + pinnedModel + ".",
+          error: "The Convertigo agent key is required to run Claude Code on the gateway model " + pinnedModel + " (global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + " or the agents/convertigo/llm-api-key file).",
           timestamp: now()
         };
       }

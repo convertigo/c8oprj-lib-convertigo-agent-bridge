@@ -84,6 +84,17 @@ Bridge
   It must be an https URL, or http on this machine (loopback, `host.docker.internal`); a staging gateway or the
   end-to-end test double uses it. Vibe's config, Claude Code's base URL, the catalogue and effort probes, and image
   description all follow it. The `baseUrl` that TigoAccess gives with a key is not used.
+- **Server key from the console:** an administrator who cannot reach the server's files sets or rotates the server's
+  gateway key in the global symbol `agentbridge.gateway.apikey.secret` (the `.secret` suffix makes the console cipher
+  it). Order: per-user keys first and fail closed (`userGatewayKeysOn` never reads the symbol, the file or a home
+  `.env`), then the symbol when set, then an explicit option, then the key file. A value that cannot be a key (spaces,
+  line breaks, under 8 or over 512 characters) leaves the agent without a key, never with an older one. Every Vibe home
+  takes a new value at its next start (`syncConvertigoGatewayKey`, the fingerprint marker, plus
+  `CONVERTIGO_LLM_API_KEY_SOURCE=symbol`); clearing the symbol goes back to the key file, or removes the key from the
+  homes when there is no file. `agent_vibe_setup gatewayApiKey` is refused (`server_key_managed`) while the symbol is set.
+  Claude Code on a gateway model, the model list and the effort probes, and image description use the same resolution
+  (`convertigoGatewayApiKey`); the MCP's own readers follow the same order (lib_ConvertigoMCP `C8O.tigoServerGatewayKey`).
+  The value is never logged or returned: messages name the symbol.
 
 ## Budget exhaustion
 

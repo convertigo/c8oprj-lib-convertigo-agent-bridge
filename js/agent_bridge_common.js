@@ -267,6 +267,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return https || localHttp ? value : "";
   }
 
+  // The gateway key of the server, set or rotated from the Convertigo console by an administrator who cannot reach the
+  // server's files: the global symbol agentbridge.gateway.apikey.secret (the .secret suffix makes the console cipher
+  // it; the engine gives it back clear). Set, it wins over an explicit option and over the key file
+  // (agents/convertigo/llm-api-key), and every Vibe home takes it at its next start (syncConvertigoGatewayKey). Empty,
+  // the key file decides as before. Per-user keys (userGatewayKeysOn) never read it. Its value is never logged, written
+  // to a diagnostic, an error or an answer: messages name the symbol only.
+  var CONVERTIGO_LLM_API_KEY_SYMBOL = "agentbridge.gateway.apikey.secret";
+  // a gateway key is one token: anything else (spaces, a line break that would add a line to a home .env) is refused
+  var CONVERTIGO_LLM_API_KEY_SYMBOL_PATTERN = /^[A-Za-z0-9._~+\/=:-]{8,512}$/;
+
+  // {set: false} without the symbol; {set: true, key} with it, key "" when its value cannot be a key: the agent then
+  // has no key (the administrator meant this symbol, never an older key from the file)
+  function configuredGatewayApiKey() {
+    var value = "";
+    try { value = trim(Engine.theApp.databaseObjectsManager.symbolsGetValue(CONVERTIGO_LLM_API_KEY_SYMBOL)); } catch (_ignoreNoKeySymbol) {}
+    if (!value.length) {
+      return { set: false, key: "" };
+    }
+    return { set: true, key: CONVERTIGO_LLM_API_KEY_SYMBOL_PATTERN.test(value) ? value : "" };
+  }
+
   function convertigoGatewayUrl(options) {
     var url = trim(options && (options.llmGatewayUrl || options.gatewayUrl)) || configuredGatewayUrl() || CONVERTIGO_LLM_GATEWAY_URL;
     return url.replace(/\/+$/, "");
@@ -334,6 +355,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   function convertigoGatewayApiKey(options, vibeHome) {
     // per-user keys: the user's key from its handle, else none (never the key file, a home .env or a raw option)
     if (userGatewayKeysOn(options)) { return userGatewayCredential(options).key; }
+    // the server's symbol, when set, before an explicit option and the key file
+    var symbol = configuredGatewayApiKey();
+    if (symbol.set) { return symbol.key; }
     var explicit = trim(options && (options.gatewayApiKey || options.llmGatewayApiKey));
     if (explicit.length) { return explicit; }
     return resolveConvertigoGatewayKey(options, vibeHome).key;
@@ -380,7 +404,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       // a per-user key that the gateway refuses is not the key file's fault: no file diagnostics then
       convertigoGatewayKeyRejected = (gatewayStatus === 401 || gatewayStatus === 403) && !userGatewayKeysOn(options);
       if (convertigoGatewayKeyRejected) {
-        try { log.warn("The Convertigo gateway rejected the agent key (HTTP " + gatewayStatus + "). Check " + filePath(convertigoGatewayKeyFile(options))); } catch (_ignoreRejectedKeyLog) {}
+        try { log.warn("The Convertigo gateway rejected the agent key (HTTP " + gatewayStatus + "). Check " + convertigoGatewayKeySourceName(options)); } catch (_ignoreRejectedKeyLog) {}
       }
       if (gatewayStatus !== 200) { return []; }
       stream = response.getEntity().getContent();
@@ -1721,49 +1745,91 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
   }
 
-  function gatewayKeySyncDecision(envKey, envMarker, fileKey, fileFingerprint) {
+  // The source of the key a home holds: "symbol" when agentbridge.gateway.apikey.secret gave it, so that clearing the
+  // symbol on a server without a key file also takes the key away from the homes.
+  var CONVERTIGO_LLM_API_KEY_SOURCE_MARKER = "CONVERTIGO_LLM_API_KEY_SOURCE";
+
+  // fileKey/fileFingerprint: the key of the source and its fingerprint; source "symbol" (the server's symbol, which
+  // always replaces another key of a home) or "file" (the key file, as before); envSource: the source marker of the home.
+  function gatewayKeySyncDecision(envKey, envMarker, fileKey, fileFingerprint, envSource, source) {
     envKey = trim(envKey); envMarker = trim(envMarker); fileKey = trim(fileKey); fileFingerprint = trim(fileFingerprint);
+    envSource = trim(envSource); source = trim(source) === "symbol" ? "symbol" : "file";
+    var symbol = source === "symbol";
     if (!fileKey.length) {
-      return { key: envKey, write: false, reason: "no_key_file" };
+      if (symbol) {
+        // a symbol that holds no usable key: no key at all, never an older one
+        return { key: "", write: envKey.length > 0, reason: "symbol_invalid", source: source };
+      }
+      if (envSource === "symbol" && envKey.length) {
+        // the symbol was cleared and no key file is left: the key it gave goes away too
+        return { key: "", write: true, reason: "symbol_cleared", source: source };
+      }
+      return { key: envKey, write: false, reason: "no_key_file", source: source };
     }
     if (!envKey.length) {
-      return { key: fileKey, write: true, reason: "env_empty" };
+      return { key: fileKey, write: true, reason: "env_empty", source: source };
     }
-    if (fileFingerprint.length && envMarker === fileFingerprint) {
-      return { key: envKey, write: false, reason: "file_already_applied" };
+    // a key stored from the UI after the file was applied stays until the file changes; the symbol always wins
+    if (fileFingerprint.length && envMarker === fileFingerprint && (!symbol || envKey === fileKey)) {
+      return { key: envKey, write: symbol !== (envSource === "symbol"), reason: symbol ? "symbol_already_applied" : "file_already_applied", source: source };
     }
-    // Unknown or outdated marker: the file changed since this home was written, or the home
+    // Unknown or outdated marker: the source changed since this home was written, or the home
     // predates the marker (it may hold a placeholder typed before the real key was dropped).
-    return { key: fileKey, write: true, reason: envKey === fileKey ? "marker_missing" : "file_changed" };
+    return { key: fileKey, write: true, reason: envKey === fileKey ? "marker_missing" : (symbol ? "symbol_changed" : "file_changed"), source: source };
   }
 
   function resolveConvertigoGatewayKey(options, vibeHome) {
-    var envKey = "", envMarker = "";
+    var envKey = "", envMarker = "", envSource = "";
     try {
       if (trim(vibeHome).length) {
         var parsed = readEnvFile(new File(trim(vibeHome), ".env"));
         envKey = trim(parsed.values[CONVERTIGO_LLM_API_KEY_ENV]);
         envMarker = trim(parsed.values[CONVERTIGO_LLM_API_KEY_FILE_MARKER]);
+        envSource = trim(parsed.values[CONVERTIGO_LLM_API_KEY_SOURCE_MARKER]);
       }
     } catch (_ignoreGatewayEnvRead) {}
-    var fileKey = readConvertigoGatewayKeyFile(options);
-    var decision = gatewayKeySyncDecision(envKey, envMarker, fileKey, fileKey.length ? gatewayKeyFingerprint(fileKey) : "");
-    decision.fileFingerprint = fileKey.length ? gatewayKeyFingerprint(fileKey) : "";
+    var symbol = configuredGatewayApiKey();
+    var sourceKey = symbol.set ? symbol.key : readConvertigoGatewayKeyFile(options);
+    var fingerprint = sourceKey.length ? gatewayKeyFingerprint(sourceKey) : "";
+    var decision = gatewayKeySyncDecision(envKey, envMarker, sourceKey, fingerprint, envSource, symbol.set ? "symbol" : "file");
+    decision.fileFingerprint = fingerprint;
     return decision;
+  }
+
+  // Where the key of the server comes from, for a message: the symbol's name or the key file's path, never the key.
+  function convertigoGatewayKeySourceName(options) {
+    if (configuredGatewayApiKey().set) {
+      return "the global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL;
+    }
+    var file = convertigoGatewayKeyFile(options);
+    return file === null ? "the agents/convertigo/llm-api-key file" : filePath(file);
   }
 
   function syncConvertigoGatewayKey(options, homeDir, report) {
     var decision = resolveConvertigoGatewayKey(options, filePath(homeDir));
     if (decision.write) {
       var envFile = new File(homeDir, ".env");
-      writeEnvFileValue(envFile, CONVERTIGO_LLM_API_KEY_ENV, decision.key);
-      if (decision.fileFingerprint.length) {
-        writeEnvFileValue(envFile, CONVERTIGO_LLM_API_KEY_FILE_MARKER, decision.fileFingerprint);
+      if (!decision.key.length) {
+        // the symbol was cleared or holds no key: the home keeps no key of it
+        scrubGatewayKeyFromEnvFile(envFile);
+      } else {
+        writeEnvFileValue(envFile, CONVERTIGO_LLM_API_KEY_ENV, decision.key);
+        if (decision.fileFingerprint.length) {
+          writeEnvFileValue(envFile, CONVERTIGO_LLM_API_KEY_FILE_MARKER, decision.fileFingerprint);
+        }
+        writeEnvFileValue(envFile, CONVERTIGO_LLM_API_KEY_SOURCE_MARKER, decision.source === "symbol" ? "symbol" : "file");
       }
       if (report && report.copied) { report.copied.push(".env"); }
-      if (decision.reason === "file_changed") {
-        try { log.info("Convertigo agent key replaced from " + filePath(convertigoGatewayKeyFile(options)) + " in " + filePath(homeDir)); } catch (_ignoreKeySyncLog) {}
-      }
+      try {
+        if (decision.reason === "file_changed" || decision.reason === "symbol_changed") {
+          log.info("Convertigo agent key replaced from " + convertigoGatewayKeySourceName(options) + " in " + filePath(homeDir));
+        } else if (decision.reason === "symbol_cleared") {
+          log.info("Convertigo agent key removed from " + filePath(homeDir) + ": the global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + " was cleared");
+        }
+      } catch (_ignoreKeySyncLog) {}
+    }
+    if (decision.reason === "symbol_invalid") {
+      try { log.warn("The global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + " holds no valid gateway key: the Convertigo agent has none"); } catch (_ignoreInvalidKeyLog) {}
     }
     return decision;
   }
@@ -2350,7 +2416,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var lines = readTextFile(file).split(/\r?\n/);
       var kept = [];
       var removed = false;
-      var names = [CONVERTIGO_LLM_API_KEY_ENV, CONVERTIGO_LLM_API_KEY_FILE_MARKER];
+      var names = [CONVERTIGO_LLM_API_KEY_ENV, CONVERTIGO_LLM_API_KEY_FILE_MARKER, CONVERTIGO_LLM_API_KEY_SOURCE_MARKER];
       for (var i = 0; i < lines.length; i++) {
         var match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(lines[i]);
         if (match && names.indexOf(match[1]) >= 0) {
@@ -8214,7 +8280,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     // a missing key while a wrong one is silently sent.
     var info = authenticationInfo(false, "", "convertigo_key");
     info.status = "rejected";
-    info.message = "The Convertigo gateway rejected the agent key. Replace the first line of " + filePath(convertigoGatewayKeyFile(options)) + " with a valid key.";
+    if (configuredGatewayApiKey().set) {
+      info.keySource = "server_symbol";
+      info.message = "The Convertigo gateway rejected the agent key. Set a valid key in the global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + " (Convertigo console).";
+    } else {
+      info.message = "The Convertigo gateway rejected the agent key. Replace the first line of " + filePath(convertigoGatewayKeyFile(options)) + " with a valid key, or set it in the global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + ".";
+    }
     return info;
   }
 
@@ -8229,6 +8300,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         : authenticationInfo(false, "", "tigo_user_key", "user_key_unavailable");
     }
     if (profile === "convertigo") {
+      // the server's symbol, when set, decides: every home takes its key at the next start
+      var symbolKey = configuredGatewayApiKey();
+      if (symbolKey.set) {
+        return symbolKey.key.length ? authenticationInfo(true, "server_symbol", "") : authenticationInfo(false, "", "convertigo_key");
+      }
       if (environmentHasValue(CONVERTIGO_LLM_API_KEY_ENV)) {
         return authenticationInfo(true, "environment", "");
       }

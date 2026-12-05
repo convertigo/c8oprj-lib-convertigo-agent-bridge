@@ -1020,6 +1020,13 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   used before the gateway answers (`CONVERTIGO_LLM_GATEWAY_MODEL`) is the same
   model. A model asked for (`model`, a user's or a No Code administrator's) still
   runs when listed. GLM 5.3 stays offered.
+- The server's gateway key can come from the ciphered global symbol
+  `agentbridge.gateway.apikey.secret` (`configuredGatewayApiKey`): per-user keys first
+  (fail closed), then the symbol when set, then an explicit option, then the key file.
+  Rotation reaches every Vibe home through the fingerprint marker and
+  `CONVERTIGO_LLM_API_KEY_SOURCE`; clearing it goes back to the file. Never log or
+  return the value. See `docs/nocode-user-keys.md`; run
+  `node --test tests/gateway_key_symbol.test.js`.
 - A gateway model's default effort is its own (`VIBE_MODEL_DEFAULT_THINKING`),
   else the profile's (`CONVERTIGO_LLM_GATEWAY_THINKING`), clamped to what it
   accepts: never the level the catalog session sat on.

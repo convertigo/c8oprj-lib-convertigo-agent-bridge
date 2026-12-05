@@ -1683,7 +1683,7 @@
 
   function vibeAuthenticationRequiredMessage(profile) {
     return profile === "convertigo"
-      ? "Convertigo agent key is required. Provide the LiteLLM virtual key (" + CONVERTIGO_LLM_API_KEY_ENV + ") for this Studio user."
+      ? "Convertigo agent key is required. Provide the LiteLLM virtual key (" + CONVERTIGO_LLM_API_KEY_ENV + ") for this Studio user, or set it on the server in the global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + "."
       : "Vibe authentication is required. Configure MISTRAL_API_KEY in the Vibe profile.";
   }
 
@@ -1693,6 +1693,11 @@
     if (userGatewayKeysOn(options)) {
       // per-user keys: a key is never written to a home
       return { ok: false, status: "error", code: "user_keys_managed", error: "Tigo keys are managed per user on this server.", timestamp: now() };
+    }
+    if (configuredGatewayApiKey().set) {
+      // the server's symbol replaces a key of a home at its next start: storing one would not last
+      return { ok: false, status: "error", code: "server_key_managed",
+        error: "The Convertigo agent key of this server is set in the global symbol " + CONVERTIGO_LLM_API_KEY_SYMBOL + ".", timestamp: now() };
     }
     var key = trim(options.gatewayApiKey);
     if (!key.length) {
