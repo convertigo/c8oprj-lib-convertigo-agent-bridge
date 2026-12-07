@@ -30,6 +30,30 @@ for (const [name, text] of [['c8o, Flow conversation', vibeFlowCliFlowSection()]
   assert.match(text, /In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools\.mcp_playwright\.browser_navigate\(\{ url \}\)`/, name);
 }
 assert.match(mergeVibeFlowCliSection('# Convertigo Vibe Workspace\n', true, true), /tools\.mcp_playwright\.browser_navigate/, 'merged into the home');
+// every call the rule writes out fits the tools/list of the Playwright MCP installed when the rule was written (0.0.86): Vibe validates the arguments of a
+// run_typescript call against that schema and refuses an unknown key or a missing required one (e8 series of 07/12:
+// `ref`, `elements`, a screenshot without `scale`)
+const schemas = Object.fromEntries(JSON.parse(fs.readFileSync('tests/fixtures/playwright-mcp-0.0.86-tools.json', 'utf8')).tools
+  .map((t) => [t.name, t.inputSchema]));
+const fits = (schema, value, where) => {
+  for (const key of Object.keys(value)) assert.ok(schema.properties && key in schema.properties, where + ': unknown key ' + key);
+  for (const key of schema.required || []) assert.ok(key in value, where + ': missing ' + key);
+  for (const [key, v] of Object.entries(value)) {
+    const s = schema.properties[key];
+    if (s.type === 'array' && Array.isArray(v)) v.forEach((item, i) => fits(s.items, item, where + '.' + key + '[' + i + ']'));
+    const type = Array.isArray(v) ? 'array' : typeof v;
+    if (s.type) assert.equal(type, s.type === 'integer' ? 'number' : s.type, where + '.' + key + ': ' + type + ' instead of ' + s.type);
+    if (s.enum) assert.ok(s.enum.includes(v), where + '.' + key + ': ' + v + ' not in ' + s.enum.join('|'));
+  }
+};
+const calls = [...VIBE_PLAYWRIGHT_TOOLS_RULE.matchAll(/`tools\.mcp_playwright\.(browser_\w+)\((\{.*?\})\)`/g)];
+assert.ok(calls.length >= 8, 'the rule writes out its calls: ' + calls.length);
+for (const [, name, literal] of calls) {
+  assert.ok(schemas[name], name + ' is a tool of the pinned server');
+  const value = vm.runInNewContext('(' + literal + ')', { url: 'u', element: 'e', target: 't', text: 'x', name: 'n', value: 'v' });
+  fits(schemas[name], value, name);
+}
+assert.match(VIBE_PLAYWRIGHT_TOOLS_RULE, /`run_typescript` refuses `setTimeout` with a delay/);
 // the server is named playwright in the Vibe configuration, hence the mcp_playwright group of its tools
 assert.match(fs.readFileSync('js/agent_bridge_common.js', 'utf8'), /'name = "playwright"'/);
 console.log('vibe playwright tool names ok');

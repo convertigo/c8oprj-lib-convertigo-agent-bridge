@@ -1210,7 +1210,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "- The rules of the files are in the skill: read it before any change, then the files you change; open a guide drawer only when the skill points to it.",
         "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of " + cliWhere + " and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
         "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
-        "- After a change: `c8o sync` in the project folder (it checks the files first, and loads nothing while one is wrong) and read every line of its answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs. No sub-agent in this conversation.",
+        "- After a change: `c8o sync` in the project folder (it checks the files first, and loads nothing while one is wrong) and read every line of its answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs (`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`, and do not `sleep` after it). No sub-agent in this conversation.",
+        VIBE_PLAYWRIGHT_TOOLS_RULE,
         ""
       );
     } else if (profile === "yaml") {
@@ -5652,7 +5653,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Vibe keeps the tools of its MCP servers behind search_tool_functions: each search is a model request of several
   // seconds, two of them before the first browser proof of a frontend (pulse, 01/12). Called from run_typescript by their
   // exact names, the Playwright tools need no search (as the rows of a No Code application, noCodeRowsRule).
-  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\" })`, use `tools.mcp_playwright.browser_click` and `tools.mcp_playwright.browser_type` with the snapshot ref in `target`, and `tools.mcp_playwright.browser_fill_form` for several fields.";
+  // the call shapes follow the tools/list of the Playwright MCP installed when this was written (0.0.86, tests/fixtures/playwright-mcp-0.0.86-tools.json):
+  // a guessed argument (`ref`, `elements`, a screenshot without `scale`) is refused by Vibe before the server sees it,
+  // and `run_typescript` runs no timer but a zero-delay one
+  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\", scale: \"css\" })`, `tools.mcp_playwright.browser_click({ element, target })` and `tools.mcp_playwright.browser_type({ element, target, text })` with the snapshot ref in `target` (never `ref`), `tools.mcp_playwright.browser_fill_form({ fields: [{ name, type: \"textbox\", target, value }] })` for several fields. `run_typescript` refuses `setTimeout` with a delay: to wait, call `tools.mcp_playwright.browser_wait_for({ text, time: 20 })` (`time`: the most seconds to wait, at most 30).";
 
   // The folder where an agent writes its temporary files (payloads, scripts, notes): one per conversation, under its
   // working directory, created by the Bridge when it starts the conversation's process (prepareAgentTempDir) and named

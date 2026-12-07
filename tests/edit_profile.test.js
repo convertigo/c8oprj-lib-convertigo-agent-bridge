@@ -155,6 +155,10 @@ test('with no project, the yaml grants skip the Tigo libraries and the Mobile Bu
     assert.ok(section.includes('of a project folder of the workspace (`/ws/<Project>`: the one `c8o import` creates, or `SalesPipeline`: `/ws/SalesPipeline`; `Other`: `/ws/Other`; never `lib_*` nor `mobilebuilder_tpl_*`)'), section);
     assert.match(section, /After a change: `c8o sync` in the project folder \(it checks the files first/);
     assert.doesNotMatch(section, /c8o check/);
+    // the browser proof of a CLI conversation: the Playwright names and call shapes of Vibe, and c8o view in the foreground
+    assert.match(section, /In `run_typescript`, call the Playwright tools by their exact names, without any tool search/);
+    assert.match(section, /`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`/);
+    assert.doesNotMatch(vibeEditProfileSection('yaml', editProfileProjects(none), false, '/ws'), /tools\.mcp_playwright/);
     // with a project of the conversation, the section names it as before
     assert.match(vibeEditProfileSection('yaml', editProfileProjects(studio()), true, ''), /of the project \(`SalesPipeline`: `\/ws\/SalesPipeline`\)/);
   } finally {
