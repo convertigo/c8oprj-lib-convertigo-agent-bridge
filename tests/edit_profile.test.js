@@ -135,6 +135,18 @@ test('with no project, the yaml grants skip the Tigo libraries and the Mobile Bu
       '/ws/*/js/*', '/ws/*/js/*/*', '/ws/*/js/*/*/*',
       'vibe-path:directory_recursive:/ws/.agent-tmp'
     ]);
+    // in a Studio the workspace root is the Studio's folder under .metadata: the globs follow the projects folder of
+    // the engine, where c8o import creates the project (07/12), and the temporary folder stays under the workspace root
+    const savedProjects = engineProjectsPath;
+    engineProjectsPath = () => '/eclipse';
+    try {
+      const grants = vibeEditProfileGrants(none, 'yaml', true);
+      assert.ok(grants.includes('/eclipse/*/c8oProject.yaml') && grants.includes('/eclipse/*/_c8oProject/*/*/*'), grants.join(' '));
+      assert.ok(!grants.some((g) => g.startsWith('/ws/*')));
+      assert.equal(grants[grants.length - 1], 'vibe-path:directory_recursive:/ws/.agent-tmp');
+    } finally {
+      engineProjectsPath = savedProjects;
+    }
     // the MCP arm of the profile, or a conversation with a project: no glob
     assert.ok(!vibeEditProfileGrants(none, 'yaml', false).some((g) => g.includes('*')));
     assert.ok(!vibeEditProfileGrants(studio(), 'yaml', true).some((g) => g.includes('*')));

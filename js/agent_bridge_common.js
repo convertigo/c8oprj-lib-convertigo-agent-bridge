@@ -1070,8 +1070,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       }
     }
     var workspaceRoot = trim(resolveWorkspaceRoot(options || {}));
-    if (profile === "yaml" && cli === true && workspaceRoot.length && !resolveProjectIdOption(options || {}).length) {
-      var anyProject = childPath(workspaceRoot, "*");
+    var projectsRoot = profile === "yaml" && cli === true && !resolveProjectIdOption(options || {}).length ? cliProjectsRoot(options) : "";
+    if (projectsRoot.length) {
+      var anyProject = childPath(projectsRoot, "*");
       grants.push(childPath(anyProject, "c8oProject.yaml"));
       var folders = ["_c8oProject", "js"];
       for (var f = 0; f < folders.length; f++) {
@@ -1086,6 +1087,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       grants.push(vibePathGrant("directory_recursive", childPath(workspaceRoot, AGENT_TEMP_DIR_NAME)));
     }
     return grants;
+  }
+
+  // The folder of the projects a c8o conversation creates (c8o import) and works in: the projects folder of the engine
+  // (the Eclipse workspace of a Studio, the cwd agentWorkingDirectory gives), never the Studio's own folder under
+  // .metadata that resolveWorkspaceRoot answers in a Studio (07/12: the globs and AGENTS.md named that folder)
+  function cliProjectsRoot(options) {
+    return engineProjectsPath() || trim(resolveWorkspaceRoot(options || {}));
   }
 
   function vibeEditProfileProjectKey(options) {
@@ -1199,7 +1207,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "",
         "- The `Convertigo` MCP tools are not offered here. The reading and testing ones are `c8o` commands (`c8o tools` lists them, `c8o <tool> key=value` calls one); no tool changes a project but `c8o import` (a marketplace template or library). Do not look for a way round.",
         "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
-        "- The rules of the files are in the skill (guide yaml-editing): read them before any change, then the files you change.",
+        "- The rules of the files are in the skill: read it before any change, then the files you change; open a guide drawer only when the skill points to it.",
         "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of " + cliWhere + " and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
         "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
         "- After a change: `c8o sync` in the project folder (it checks the files first, and loads nothing while one is wrong) and read every line of its answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs. No sub-agent in this conversation.",
@@ -1268,7 +1276,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var agentsFile = new File(vibeHome, "AGENTS.md");
       if (agentsFile.isFile()) {
         var agents = String(readTextFile(agentsFile));
-        var cliRoot = cli && !resolveProjectIdOption(options || {}).length ? trim(resolveWorkspaceRoot(options || {})) : "";
+        var cliRoot = cli && !resolveProjectIdOption(options || {}).length ? cliProjectsRoot(options) : "";
         var mergedAgents = mergeVibeEditProfileAgents(agents, profile.length ? vibeEditProfileSection(profile, editProfileProjects(options), cli, cliRoot) : "");
         if (mergedAgents !== agents.replace(/\r\n?/g, "\n")) {
           writeTextFile(agentsFile, mergedAgents);
