@@ -1020,7 +1020,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // The projects whose files the profile lets the file tools write: the conversation's project, or every loaded project
-  // but the Tigo libraries when the conversation has none. [{name, dir}]
+  // but the Tigo libraries and the Mobile Builder templates (mobilebuilder_tpl_*, loaded like projects, never one to
+  // edit) when the conversation has none. [{name, dir}]
   function editProfileProjects(options) {
     var named = resolveProjectIdOption(options || {});
     var names = [];
@@ -1031,7 +1032,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         var list = Packages.com.twinsoft.convertigo.engine.Engine.theApp.databaseObjectsManager.getAllProjectNamesList();
         for (var i = 0; list !== null && i < list.size(); i++) {
           var name = String(list.get(i));
-          if (!/^(lib_ConvertigoAgentBridge|lib_ConvertigoAssistant|lib_ConvertigoMCP)$/.test(name)) {
+          if (!/^(lib_ConvertigoAgentBridge|lib_ConvertigoAssistant|lib_ConvertigoMCP)$/.test(name) && !/^mobilebuilder_tpl_/.test(name)) {
             names.push(name);
           }
         }
@@ -1052,7 +1053,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // What write_file and edit may write in this profile (Vibe path grants, every other path refused), [] for none.
-  function vibeEditProfileGrants(options, profile) {
+  // cli: the c8o command of the yaml profile, which creates projects (c8o import): with no project in the conversation,
+  // the project files of any folder of the workspace too, by Vibe path globs (absolute, one glob per depth: a `*` does
+  // not cross a folder, and the files of a project lie 1 to 3 levels under _c8oProject or js).
+  function vibeEditProfileGrants(options, profile, cli) {
     var grants = [];
     var projects = editProfileProjects(options);
     for (var i = 0; i < projects.length; i++) {
@@ -1066,6 +1070,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       }
     }
     var workspaceRoot = trim(resolveWorkspaceRoot(options || {}));
+    if (profile === "yaml" && cli === true && workspaceRoot.length && !resolveProjectIdOption(options || {}).length) {
+      var anyProject = childPath(workspaceRoot, "*");
+      grants.push(childPath(anyProject, "c8oProject.yaml"));
+      var folders = ["_c8oProject", "js"];
+      for (var f = 0; f < folders.length; f++) {
+        var glob = childPath(anyProject, folders[f]);
+        for (var depth = 1; depth <= 3; depth++) {
+          glob = childPath(glob, "*");
+          grants.push(glob);
+        }
+      }
+    }
     if (workspaceRoot.length) {
       grants.push(vibePathGrant("directory_recursive", childPath(workspaceRoot, AGENT_TEMP_DIR_NAME)));
     }
@@ -1166,7 +1182,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // cli: the yaml profile with the Legacy c8o (legacyCliMode), whose section replaces the MCP tools by c8o.
-  function vibeEditProfileSection(profile, projects, cli) {
+  function vibeEditProfileSection(profile, projects, cli, workspaceRoot) {
     var folders = [];
     for (var i = 0; i < projects.length; i++) {
       folders.push("`" + projects[i].name + "`: `" + projects[i].dir + "`");
@@ -1174,15 +1190,19 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var where = folders.length ? folders.join("; ") : "none loaded";
     var lines = [VIBE_EDIT_PROFILE_HEADING, ""];
     if (profile === "yaml" && cli === true) {
+      // with no project, c8o import creates it: any project folder of the workspace (the grants of vibeEditProfileGrants)
+      var cliWhere = trim(workspaceRoot).length
+        ? "a project folder of the workspace (`" + trim(workspaceRoot) + "/<Project>`: the one `c8o import` creates" + (folders.length ? ", or " + folders.join("; ") : "") + "; never `lib_*` nor `mobilebuilder_tpl_*`)"
+        : "the project (" + where + ")";
       lines.push(
-        "This conversation runs in the `yaml` edit profile with the `c8o` command: you change Convertigo projects by editing their files, then `c8o check` and `c8o sync`. Use the `" + LEGACY_CLI_SKILL_SLUG + "` skill (`c8o help`). It overrides, in this conversation only, every rule above about the `Convertigo` MCP server, its tools or another skill, and every rule that forbids editing project YAML.",
+        "This conversation runs in the `yaml` edit profile with the `c8o` command: you change Convertigo projects by editing their files, then `c8o sync`. Use the `" + LEGACY_CLI_SKILL_SLUG + "` skill (`c8o help`). It overrides, in this conversation only, every rule above about the `Convertigo` MCP server, its tools or another skill, and every rule that forbids editing project YAML.",
         "",
         "- The `Convertigo` MCP tools are not offered here. The reading and testing ones are `c8o` commands (`c8o tools` lists them, `c8o <tool> key=value` calls one); no tool changes a project but `c8o import` (a marketplace template or library). Do not look for a way round.",
         "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
         "- The rules of the files are in the skill (guide yaml-editing): read them before any change, then the files you change.",
-        "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of the project (" + where + ") and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
+        "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of " + cliWhere + " and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
         "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
-        "- After a change: `c8o check`, then `c8o sync`, and read every line of the answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs. No sub-agent in this conversation.",
+        "- After a change: `c8o sync` in the project folder (it checks the files first, and loads nothing while one is wrong) and read every line of its answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs. No sub-agent in this conversation.",
         ""
       );
     } else if (profile === "yaml") {
@@ -1234,11 +1254,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return report;
     }
     var profile = conversationEditProfile(options);
+    var cli = profile === "yaml" && legacyCliMode("vibe", resolveMcpEndpoint(options), options);
     try {
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
         var config = String(readTextFile(configFile));
-        var merged = mergeVibeEditProfileConfig(config, profile, profile.length ? vibeEditProfileGrants(options, profile) : []);
+        var merged = mergeVibeEditProfileConfig(config, profile, profile.length ? vibeEditProfileGrants(options, profile, cli) : []);
         if (merged !== config.replace(/\r\n?/g, "\n")) {
           writeTextFile(configFile, merged);
           report.generated.push("config.toml (edit profile " + (profile || "mcp") + ")");
@@ -1247,8 +1268,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var agentsFile = new File(vibeHome, "AGENTS.md");
       if (agentsFile.isFile()) {
         var agents = String(readTextFile(agentsFile));
-        var cli = profile === "yaml" && legacyCliMode("vibe", resolveMcpEndpoint(options), options);
-        var mergedAgents = mergeVibeEditProfileAgents(agents, profile.length ? vibeEditProfileSection(profile, editProfileProjects(options), cli) : "");
+        var cliRoot = cli && !resolveProjectIdOption(options || {}).length ? trim(resolveWorkspaceRoot(options || {})) : "";
+        var mergedAgents = mergeVibeEditProfileAgents(agents, profile.length ? vibeEditProfileSection(profile, editProfileProjects(options), cli, cliRoot) : "");
         if (mergedAgents !== agents.replace(/\r\n?/g, "\n")) {
           writeTextFile(agentsFile, mergedAgents);
           report.generated.push("AGENTS.md (edit profile " + (profile || "mcp") + ")");
@@ -4615,6 +4636,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return env;
     }
     env.C8O_CONFIG = filePath(config);
+    // c8o reads these before its configuration: an inherited one would send the token of this conversation to another
+    // engine. Empty, c8o reads c8o.json (both clients take an empty variable for none).
+    var overrides = ["C8O_URL", "C8O_APP_URL", "C8O_BROWSER_URL", "C8O_HEADERS", "C8O_PROJECT", "C8O_TOKEN_FILE"];
+    for (var o = 0; o < overrides.length; o++) {
+      env[overrides[o]] = "";
+    }
     env.PATH = filePath(new File(trim(home), "bin")) + String(File.pathSeparator) + (trim(env.PATH) || String(System.getenv("PATH") || ""));
     return env;
   }

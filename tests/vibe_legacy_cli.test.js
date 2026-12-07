@@ -212,6 +212,9 @@ test("the home gets c8o, its skill alone, the Convertigo tools hidden and the c8
     const env = applyFlowCliEnvironment({ PATH: "/usr/bin" }, home, "vibe", LEGACY, yaml());
     assert.equal(env.C8O_CONFIG, path.join(home, "c8o.json"));
     assert.equal(env.PATH, path.join(home, "bin") + ":/usr/bin");
+    // an inherited C8O_URL (or another c8o variable read before c8o.json) would send the token elsewhere: emptied
+    const inherited = applyFlowCliEnvironment({ PATH: "/usr/bin", C8O_URL: "http://elsewhere.invalid/convertigo/api/mcp", C8O_PROJECT: "Other" }, home, "vibe", LEGACY, yaml());
+    for (const name of ["C8O_URL", "C8O_APP_URL", "C8O_BROWSER_URL", "C8O_HEADERS", "C8O_PROJECT", "C8O_TOKEN_FILE"]) assert.equal(inherited[name], "", name);
     // a second sync changes nothing
     const before = { config: config(), agents: agents() };
     out = syncHome(yaml(), home);
