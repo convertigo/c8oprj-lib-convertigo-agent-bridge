@@ -6789,11 +6789,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // ({time: 2500}) and so waited 30 s at each call (71 waits, 35 min of a 95-min run). The Playwright MCP server of
   // every managed runtime (Codex, Vibe, the provider runtime) starts through node/playwright_guard.cjs, a stdio MCP
   // proxy copied to <agents>/guard/: `node <guard> -- <the command as before>`. It reads a time from 100 up as
-  // milliseconds, caps it at 30 s, and its tools/list answer says seconds. Without the shipped script or a node
+  // milliseconds, caps it at 30 s, its tools/list answer says seconds, and an error on a new page that the browser of
+  // the Studio viewer does not hand back says what to do first. Without the shipped script or a node
   // runtime, for a .cmd/.bat command on Windows (Node spawns those only through a shell), or with the global symbol
   // agentbridge.playwright.guard=false, the server starts as before. Bump the revision when the proxy changes what it
   // does: a Vibe home records it in its config intent and is written again once.
-  var PLAYWRIGHT_MCP_GUARD_REVISION = "capture-folder-v2";
+  var PLAYWRIGHT_MCP_GUARD_REVISION = "viewer-no-page-v3";
   var PLAYWRIGHT_MCP_GUARD_SCRIPT = "playwright-mcp-guard.cjs";
 
   function playwrightMcpGuardEnabled(options) {
