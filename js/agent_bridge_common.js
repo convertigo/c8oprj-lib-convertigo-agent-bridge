@@ -1539,6 +1539,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       " search: when you need a page whose address you do not know, ask the user for it.";
   }
 
+  // How to call Python in Vibe's shell (VIBE_SHELL_PYTHON_RULE) for a No Code Vibe session that has one: sandboxed-shell
+  // or full, the effective policy. "" for any other session.
+  function noCodeShellPythonRule(provider, options) {
+    var policy = normalizeProvider(provider) === "vibe" ? noCodeToolPolicyName(options) : "";
+    return policy === "sandboxed-shell" || policy === "full" ? VIBE_SHELL_PYTHON_RULE.replace(/^- /, "") : "";
+  }
+
   // null for a Studio session or under full; else where the session works and whether its command runs through
   // agentSandbox().wrap. Wherever the kernel confines (Landlock), every No Code policy but full is confined: the kernel
   // then holds what Vibe's own path checks hold under mcp-only and files, and what the shell could reach under
@@ -4288,6 +4295,37 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     ""
   ].join("\n");
 
+  // Vibe's bash tool refuses an interpreter run alone, which would wait for input: denylist_standalone of
+  // vibe/core/tools/builtins/bash.py (python, python3, ipython; bash, sh, vi... on POSIX) matches a command part of one
+  // word, so `echo ... | python3` and `cd x && python3` are refused while `python3 -c '...'` and `python3 file.py` run
+  // (checked on Vibe 3.1.0; trial-nocode, 08/12: a sandboxed-shell agent piped its code into python3, got « is not
+  // allowed as a standalone command » and lost a step). The guard stays; the agents that have that shell are told how to
+  // call Python: a No Code session under sandboxed-shell or full (noCodeShellPythonRule), a Studio home
+  // (syncVibeStudioShellRule) and a Flow facade home, while the Studio is not read only (no shell then).
+  var VIBE_SHELL_PYTHON_RULE = "- In the shell, give `python3` its code as an argument (`python3 -c '...'`) or a file (`python3 file.py`): Vibe refuses a bare `python3`, so never pipe code into it.";
+
+  // AGENTS.md of a Studio home with that rule at the end of what _setupVibe wrote, before the compaction rules, or
+  // without it while the Studio is read only.
+  function syncVibeStudioShellRule(vibeHome, options) {
+    var agentsFile = new File(vibeHome, "AGENTS.md");
+    if (!agentsFile.isFile()) {
+      return "missing";
+    }
+    var text = String(readTextFile(agentsFile)).replace(/\r\n?/g, "\n");
+    var next = text.split("\n").filter(function (line) { return line !== VIBE_SHELL_PYTHON_RULE; }).join("\n");
+    if (!studioReadOnly(options)) {
+      var at = next.indexOf(VIBE_COMPACTION_RULES_HEADING);
+      next = at >= 0
+        ? next.substring(0, at).replace(/\s+$/, "") + "\n" + VIBE_SHELL_PYTHON_RULE + "\n\n" + next.substring(at)
+        : next.replace(/\s+$/, "") + "\n" + VIBE_SHELL_PYTHON_RULE + "\n";
+    }
+    if (next === text) {
+      return "unchanged";
+    }
+    writeTextFile(agentsFile, next);
+    return "updated";
+  }
+
   // A Studio home has the Playwright rule once, as the last line of the AGENTS.md of lib_ConvertigoMCP._setupVibe,
   // whose recent versions write this same line: the sections the Bridge adds on top of it (edit profile, c8o of Flow or
   // Low Code) do not repeat it. Its lead-in suits every profile, with or without browser-verify and the verifier
@@ -4473,6 +4511,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         report.playwrightRuleStatus = ensureVibeStudioPlaywrightRule(new File(report.resolvedVibeHome));
         if (report.playwrightRuleStatus === "updated") {
           report.generated.push("AGENTS.md (Playwright rule)");
+        }
+        report.shellRuleStatus = syncVibeStudioShellRule(new File(report.resolvedVibeHome), options);
+        if (report.shellRuleStatus === "updated") {
+          report.generated.push("AGENTS.md (shell rule)");
         }
         report.compactionRulesStatus = appendVibeCompactionRules(new File(report.resolvedVibeHome));
         if (report.compactionRulesStatus === "updated") {
@@ -5235,7 +5277,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return report;
   }
 
-  function vibeFlowFacadeAgents(flowMcpEndpoint) {
+  // options: the conversation's; a read-only Studio leaves its shell out (VIBE_SHELL_PYTHON_RULE)
+  function vibeFlowFacadeAgents(flowMcpEndpoint, options) {
     return [
       "# Convertigo Vibe Workspace (Flow)",
       "",
@@ -5247,13 +5290,14 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Never hand-edit Convertigo YAML or generated files: change source objects through the MCP tools.",
       VIBE_PLAYWRIGHT_TOOLS_RULE,
       AGENT_TEMP_DIR_RULE,
+      studioReadOnly(options) ? null : VIBE_SHELL_PYTHON_RULE,
       "",
       "## After a context compaction (Convertigo Flow)",
       "",
       "- Reload the `convertigo-flow-mcp` skill and the specialist skill of the task, read the project's `docs/generated/PROGRESS.md` when it exists, and read a source with `code-get` before patching it. Never rebuild a name or a revision from memory.",
       "- Keep the `todo` list current after each step.",
       ""
-    ].join("\n");
+    ].filter(function (line) { return line !== null; }).join("\n");
   }
 
   // A Flow-only Vibe home (vibeFlowFacade): lib_ConvertigoMCP._setupVibe is not run, as the home has no Convertigo
@@ -5288,7 +5332,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     try {
       ensureDirectory(vibeHome);
-      var agentsWrite = writeManagedTextFile(new File(vibeHome, "AGENTS.md"), vibeFlowFacadeAgents(flowMcpEndpoint), false);
+      var agentsWrite = writeManagedTextFile(new File(vibeHome, "AGENTS.md"), vibeFlowFacadeAgents(flowMcpEndpoint, options), false);
       report.agentsStatus = agentsWrite.status;
       (agentsWrite.status === "unchanged" ? report.reused : report.generated).push("AGENTS.md");
       try {
@@ -6188,6 +6232,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "For a new application over business records (a list of records with its entry form, detail or dashboard), call nocode-app-create once with the business spec before anything else, then change its result with nocode-form-edit. A form or a questionnaire asked alone is not one.",
         "Never fall back to requestable-execute, databaseobject-*, project tools, batch wrappers, shell, raw HTTP, or filesystem access to read or modify forms.",
         AGENT_TEMP_DIR_RULE.replace(/^- /, ""),
+        options ? noCodeShellPythonRule(provider, options) : "",
         "Read an existing form with nocode-form-get using its document id before auditing, proposing improvements, or editing it; reading or writing its data needs no form read. Tool names may use underscores instead of hyphens.",
         noCodeRowsRule(provider),
         "Use the current form/page/element context as the default target. Never infer content from the form name alone. Read results describe the saved version, not unsaved editor changes.",
