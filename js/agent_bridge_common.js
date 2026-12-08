@@ -99,28 +99,41 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // gateway: mistral/zai-glm-5-3 accepted a 975,713-token input. Its runs trigger a Convertigo /compact themselves at
   // 900k, so Vibe's native compaction at 950k (of the 1M window) is only the safety net.
   // mistral/mistral-large-4 has a 1M window too (2026-10-18): same margin as GLM 5.3.
+  // mistral/deepseek-v4-1-flash-1017 (DeepSeek V4.1 Flash, Mistral Public Preview): a 1M window as Mistral's
+  // documentation gives it (docs.mistral.ai, 2026-12-08), not measured to its end: the largest prompt of the 43 calls
+  // the gateway billed on 2026-12-08 was 44,856 tokens. Same margin as the other 1M models.
   var VIBE_MODEL_COMPACT_THRESHOLDS = {
     "mistral/zai-glm-5-3": 950000,
-    "mistral/mistral-large-4": 950000
+    "mistral/mistral-large-4": 950000,
+    "mistral/deepseek-v4-1-flash-1017": 950000
   };
   // Real context window per model (Vibe max_context_length), when measured: GLM 5.3 accepted a
-  // 975,713-token prompt through the Convertigo gateway. Unknown models declare no window.
+  // 975,713-token prompt through the Convertigo gateway. Unknown models declare no window. DeepSeek V4.1 Flash: 1M from
+  // Mistral's documentation (docs.mistral.ai, 2026-12-08); largest prompt seen in the 43 calls the gateway billed on
+  // 2026-12-08: 44,856 tokens.
   var VIBE_MODEL_CONTEXT_WINDOWS = {
     "mistral/zai-glm-5-3": 1000000,
-    "mistral/mistral-large-4": 1000000
+    "mistral/mistral-large-4": 1000000,
+    "mistral/deepseek-v4-1-flash-1017": 1000000
   };
   // Output cap per request (Vibe max_output_tokens), when the model has one below its context window. Vibe 3 sends
   // max_tokens = the room left in max_context_length when no cap is declared, and Mistral Large 4 refuses more than
   // 262,144 completion tokens ("max_tokens is too large: 985451", 2026-10-20). Vibe 2 already reads the key.
+  // Vibe 3.1 (3.1.0 and 3.1.5) sends no max_tokens on an agent call, window declared or not: on the gateway's records
+  // of 2026-12-06 to 2026-12-08, 1,960 Mistral Large 4 and 36 DeepSeek V4.1 Flash agent calls went without one. So
+  // DeepSeek V4.1 Flash has no entry: the cap it accepts is not measured (it needs a direct gateway call).
   var VIBE_MODEL_MAX_OUTPUT_TOKENS = {
     "mistral/mistral-large-4": 262144
   };
   // Prices per million tokens of the gateway models ($: input, cached input, output), used for the cost of a Vibe session.
   // mistral/mistral-large-4 was fitted on 40 calls the gateway billed (2026-10-18): every one matches to the cent.
+  // mistral/deepseek-v4-1-flash-1017: Mistral's published prices (docs.mistral.ai/inference/pricing), which all 43 calls
+  // the gateway billed on 2026-12-08 match exactly (reasoning tokens count as output).
   // Other models keep the GLM 5.3 prices.
   var VIBE_MODEL_PRICES = {
     "mistral/zai-glm-5-3": { inputPrice: "1.4", cachedInputPrice: "0.14", outputPrice: "4.4" },
-    "mistral/mistral-large-4": { inputPrice: "0.68", cachedInputPrice: "0.068", outputPrice: "2.09" }
+    "mistral/mistral-large-4": { inputPrice: "0.68", cachedInputPrice: "0.068", outputPrice: "2.09" },
+    "mistral/deepseek-v4-1-flash-1017": { inputPrice: "0.3", cachedInputPrice: "0.007", outputPrice: "1.2" }
   };
   var VIBE_DEFAULT_PRICES = VIBE_MODEL_PRICES["mistral/zai-glm-5-3"];
 
@@ -143,6 +156,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // the catalog session. mistral/mistral-large-4: medium, measured on a CRM build (faster than high, same score); before,
   // its offer took the level of the session's active model, GLM 5.3's high. The gateway takes low, medium and high for it
   // (probed); where it refuses medium, the clamp (vibeThinkingFor, gatewayEffortFor) moves it up to high.
+  // mistral/deepseek-v4-1-flash-1017 has no entry: no run measured a level against another. The gateway takes low, high
+  // and max for it (probed on test-nocode, 2026-12-08; Mistral refuses medium and lists none, low, high, xhigh and
+  // max), so the profile's medium starts it on high.
   var VIBE_MODEL_DEFAULT_THINKING = {
     "mistral/mistral-large-4": "medium"
   };
@@ -1555,10 +1571,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return boolValue(options.refreshModelCatalog, false) || boolValue(options.refreshProviderSettings, false) || boolValue(options.refreshUpdateCheck, false);
   }
 
-  // Mistral Large 4 accepts image inputs. GLM keeps its verified text-only behavior.
+  // Mistral Large 4 accepts image inputs. GLM keeps its verified text-only behavior. DeepSeek V4.1 Flash
+  // (deepseek-v4-1-flash-1017) takes them on the strength of Mistral's documentation (text and image input), by the
+  // user's decision of 2026-12-08, without any image sent through the gateway yet: the first Tigo turn with an image
+  // after the release that carries it is installed is the check.
   // Match the full gateway id as well as the alias used by the ACP session.
   function gatewayModelSupportsImages(name) {
-    return /^mistral-large-4(?:[-.]|$)/i.test(gatewayModelAlias(name));
+    return /^(?:mistral-large-4|deepseek-v4-1-flash)(?:[-.]|$)/i.test(gatewayModelAlias(name));
   }
 
   function vibeRuntimeCatalogNeedsRestart(entry, requestedModel) {
