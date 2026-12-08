@@ -149,6 +149,35 @@ test("a Vibe Studio conversation of the yaml profile gets the Legacy c8o when li
   withCli(false, () => assert.equal(legacyCliMode("vibe", LEGACY, yaml()), false));
 });
 
+test("by default nothing changes: without the yaml profile, a c8o or a Node, the home keeps what _setupVibe wrote", () => {
+  withCli(true, (tmp) => {
+    // each condition alone keeps the MCP tools: no Node, then no c8o.mjs
+    flowCliNode = () => "";
+    assert.equal(legacyCliMode("vibe", LEGACY, yaml()), false, "no Node");
+    flowCliNode = () => "/usr/local/bin/node";
+    const script = legacyCliScript;
+    legacyCliScript = () => null;
+    assert.equal(legacyCliMode("vibe", LEGACY, yaml()), false, "no c8o.mjs");
+    legacyCliScript = script;
+    // a conversation of the default profile, with a c8o and a Node at hand: its home is left as it was
+    const home = setupHome(tmp);
+    const files = () => ({
+      config: fs.readFileSync(path.join(home, "config.toml"), "utf8"),
+      agents: fs.readFileSync(path.join(home, "AGENTS.md"), "utf8")
+    });
+    const before = files();
+    for (const options of [yaml({ editProfile: "" }), yaml({ editProfile: "mcp" })]) {
+      const out = syncHome(options, home);
+      assert.equal(out.ok, true, out.error);
+      assert.equal(out.legacyCli, false);
+      for (const absent of ["c8o.json", "bin/c8o", "bin/c8o.cmd", "skills/convertigo-legacy-cli"]) {
+        assert.equal(fs.existsSync(path.join(home, absent)), false, absent);
+      }
+      assert.deepEqual(files(), before);
+    }
+  });
+});
+
 test("a c8o without a version, or older than 0.1.0, keeps the MCP tools", () => {
   withCli(true, (tmp) => {
     legacyCliScript = saved.legacyCliScript;
