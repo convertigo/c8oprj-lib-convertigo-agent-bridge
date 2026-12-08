@@ -6936,6 +6936,28 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return port;
   }
 
+  // The viewer port this conversation's start leased (ensureManagedViewerDebugPort), read again by a call that leases
+  // none: 0 without a conversation, for No Code, before its first start, or when another conversation holds that port;
+  // in the Electron Studio, its agent browser port, as ensureManagedViewerDebugPort.
+  function conversationViewerDebugPort(options) {
+    options = options || {};
+    if (normalizeSkillProfile(options) === "nocode" || !trim(options.conversationId || options.threadid || options.handle).length) {
+      return 0;
+    }
+    var studioCdpPort = studioAgentBrowserCdpPort();
+    if (studioCdpPort > 0) {
+      return studioCdpPort;
+    }
+    var leaseFile = viewerDebugPortLeaseFile(options);
+    try {
+      if (leaseFile !== null && leaseFile.isFile()) {
+        var leasedPort = intValue(parseObject(readTextFile(leaseFile), {}).port, 0, 0, 65535);
+        return leasedPort >= 1024 && leasedViewerDebugPorts(leaseFile)[String(leasedPort)] !== true ? leasedPort : 0;
+      }
+    } catch (_ignoreConversationViewerDebugPort) {}
+    return 0;
+  }
+
   // The Playwright MCP version a new install takes when the options name none: the one whose tools/list the browser rule
   // was checked against (tests/fixtures/playwright-mcp-0.0.86-tools.json). Raise it together with that fixture and its
   // test (tests/vibe_playwright_tool_names.test.js). An install already in place is reused as it is.

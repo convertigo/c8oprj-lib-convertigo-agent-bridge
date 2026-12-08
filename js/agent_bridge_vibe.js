@@ -15,6 +15,16 @@
       }
       options.gatewayApiKey = "";
     }
+    // Once the project's viewer runs, the Assistant's setup before each message writes the conversation's home (scope
+    // "conversation") without a viewer port: only a start leases one. Without it, c8o.json and config.toml would lose the
+    // headers of that port and of the conversation. The lease of the conversation's start gives the port back.
+    if (intValue(options.viewerDebugPort, 0, 0, 65535) < 1024 && !trim(options.vibeHome).length
+        && trim(options.vibeHomeScope || options.homeScope).toLowerCase() === "conversation") {
+      var leasedViewerPort = conversationViewerDebugPort(options);
+      if (leasedViewerPort >= 1024) {
+        options.viewerDebugPort = leasedViewerPort;
+      }
+    }
     var profile = resolveVibeProfile(options);
     var install = boolValue(options.install, false);
     var forceVibeInstall = boolValue(options.forceVibeInstall || options.forceInstall || options.force, false);
