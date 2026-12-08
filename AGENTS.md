@@ -1042,6 +1042,16 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   used before the gateway answers (`CONVERTIGO_LLM_GATEWAY_MODEL`) is the same
   model. A model asked for (`model`, a user's or a No Code administrator's) still
   runs when listed. GLM 5.3 stays offered.
+- A model of Anthropic on the Convertigo gateway (`gatewayClaudeModel`: `anthropic/claude-*`, its name without the
+  upstream path starts with `claude-`) runs with the Claude harness, never Vibe. The Convertigo offer marks it
+  (`harness: "claude"`, `gatewayModel`, Claude Code's efforts low to max, no one-token probe of its chat completions);
+  the Assistant starts Claude Code on its gateway name (/v1/messages, same key). Which keys see such a model is the
+  gateway's business. Claude Code running the Convertigo agent of a No Code session (`convertigoAgent` of
+  `agent_claude_start`, set by the Assistant) takes the engine's No Code policy (`claudeConvertigoToolPolicy`): under
+  every policy but `full` it runs mcp-only, `--permission-mode dontAsk`, `--tools Read,Skill,TodoWrite` and `--settings`
+  allowing the Convertigo MCP, Skill, TodoWrite and reading its skills only (its cwd is the workspace: no folder of its
+  own yet). The Claude Code agent a No Code server's administrators chose, and the Studio, keep their tools. A restart
+  keeps the policy. Run `node --test tests/claude_gateway_harness.test.js`.
 - The server's gateway key can come from the ciphered global symbol
   `agentbridge.gateway.apikey.secret` (`configuredGatewayApiKey`): per-user keys first
   (fail closed), then the symbol when set, then an explicit option, then the key file.
