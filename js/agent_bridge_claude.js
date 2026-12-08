@@ -248,6 +248,39 @@
 
   // Everything the provider runtime does not offer this process: the excluded Playwright tools when it has the MCP
   // config file (and so a `playwright` server), the file writers and shells while the Studio is read only.
+  // The Convertigo agent of a No Code session on a Claude model of the gateway (the Assistant sends convertigoAgent with the
+  // model's gateway name, convertigoClaudeRoute): Claude Code takes the place of Vibe, so it takes the engine's No Code
+  // policy instead of a Studio session's tools. Its working directory is the workspace (no folder of its own yet), so under
+  // every policy but full it runs as mcp-only: the Convertigo MCP, its skills, a to-do list, and reading the files of its
+  // skills; no shell, no file writer, no web, no sub-agent, and every other call is refused (--permission-mode dontAsk).
+  // A No Code server whose administrators chose the Claude Code agent itself keeps the tools it had: this applies to the
+  // Convertigo agent only.
+  var CLAUDE_CONFINED_TOOLS = ["Read", "Skill", "TodoWrite"];
+
+  function claudeConvertigoToolPolicy(options) {
+    options = options || {};
+    if (!boolValue(options.convertigoAgent, false) || normalizeSkillProfile(options) !== "nocode"
+        || !claudeGatewayModel(trim(options.model || options.agentModel))) {
+      return "";
+    }
+    return engineNoCodeToolInfo().policy === "full" ? "" : "mcp-only";
+  }
+
+  // a path for a permission rule of Claude Code: //absolute/path, with forward slashes
+  function claudeRulePath(path) {
+    return "//" + String(path).replace(/\\/g, "/").replace(/^\/+/, "");
+  }
+
+  // --settings of a confined Claude Code: what it may do without being asked; dontAsk refuses everything else
+  function claudeConfinedSettings(entry) {
+    var configDir = trim(entry && entry.env && entry.env.CLAUDE_CONFIG_DIR) || trim(entry && entry.claudeConfigDir);
+    var allow = ["mcp__" + (trim(entry && entry.mcpServerName) || "convertigo"), "Skill", "TodoWrite"];
+    if (configDir.length) {
+      allow.push("Read(" + claudeRulePath(configDir) + "/skills/**)");
+    }
+    return JSON.stringify({ permissions: { allow: allow, defaultMode: "dontAsk" } });
+  }
+
   function claudeDisallowedTools(entry) {
     var tools = trim(entry && entry.mcpConfigFile).length ? claudeExcludedPlaywrightTools() : [];
     return entry && entry.studioReadOnly === true ? tools.concat(CLAUDE_READ_ONLY_DISALLOWED_TOOLS) : tools;
@@ -2106,9 +2139,19 @@
       command.push("stream-json");
       command.push("--verbose");
       command.push("--include-partial-messages");
-      command.push("--permission-mode");
-      command.push("bypassPermissions");
-      command.push("--dangerously-skip-permissions");
+      if (trim(entry.convertigoToolPolicy) === "mcp-only") {
+        // the Convertigo agent of a No Code session (claudeConvertigoToolPolicy): only what claudeConfinedSettings allows
+        command.push("--permission-mode");
+        command.push("dontAsk");
+        command.push("--tools");
+        command.push(CLAUDE_CONFINED_TOOLS.join(","));
+        command.push("--settings");
+        command.push(claudeConfinedSettings(entry));
+      } else {
+        command.push("--permission-mode");
+        command.push("bypassPermissions");
+        command.push("--dangerously-skip-permissions");
+      }
       if (trim(entry.mcpConfigFile).length) {
         command.push("--mcp-config");
         command.push(entry.mcpConfigFile);
@@ -2356,6 +2399,14 @@
     entry.agentProfile = trim(options.agentProfile || options.skillProfile || options.assistantContext || options.profile);
     entry.skillProfile = normalizeSkillProfile(options);
     entry.sandbox = agentSessionSandbox(options, "claude", null);
+    entry.convertigoToolPolicy = claudeConvertigoToolPolicy(options);
+    entry.mcpServerName = agentCapabilityProfile(options).mcpServerName;
+    entry.claudeConfigDir = trim(env.CLAUDE_CONFIG_DIR) || trim(setup.setup.claudeHome);
+    if (entry.convertigoToolPolicy.length) {
+      // what the settings and the Assistant say of this session: the engine's policy, applied by the Bridge
+      entry.sandbox = { scope: "nocode", policy: entry.convertigoToolPolicy, source: "engine", configured: "", confined: false,
+        landlockAbi: entry.sandbox && entry.sandbox.landlockAbi || 0 };
+    }
     entry.assistantContext = trim(options.assistantContext);
     entry.assistantSurface = trim(options.assistantSurface);
     entry.userId = trim(options.userId);
@@ -2482,6 +2533,8 @@
     restartOptions.claudeSessionId = entry.sessionId;
     restartOptions.model = entry.model;
     restartOptions.reasoningEffort = entry.reasoningEffort;
+    // a confined Convertigo agent stays confined after a restart, whatever the prompt that caused it carried
+    restartOptions.convertigoAgent = trim(entry.convertigoToolPolicy).length ? "true" : "";
     restartOptions.viewerDebugPort = entry.viewerDebugPort;
     restartOptions.browserDebugUrl = entry.browserDebugUrl;
     restartOptions.browserDevToolsJsonUrl = entry.browserDevToolsJsonUrl;

@@ -324,6 +324,19 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return text.length ? text : CONVERTIGO_LLM_GATEWAY_ALIAS;
   }
 
+  // A model of Anthropic on the gateway (its name without the upstream path starts with claude-: anthropic/claude-sonnet-5-5)
+  // runs with the Claude harness, never Vibe: Claude Code on the gateway's /v1/messages (agent_bridge_claude.js,
+  // claudeGatewayModel), on the key of the Convertigo agent. Which keys see such a model is the gateway's business, key by
+  // key or team by team: nothing here opens or closes one. Its efforts are Claude Code's (--effort), never probed through
+  // the chat completions of Vibe's backend.
+  var CONVERTIGO_CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+  var CONVERTIGO_CLAUDE_DEFAULT_EFFORT = "medium";
+
+  function gatewayClaudeModel(name) {
+    var text = trim(name);
+    return text.indexOf("/") > 0 && /^claude-/i.test(gatewayModelAlias(text));
+  }
+
   function compareGatewayModelNames(left, right) {
     // Newest first: numeric chunks compare as numbers, so glm-5-10 sorts before glm-5-3.
     var a = gatewayModelAlias(left).split(/(\d+)/), b = gatewayModelAlias(right).split(/(\d+)/);
@@ -1550,6 +1563,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
           var effortsAt = {};
           for (var effortIndex = 0; effortIndex < fetched.length; effortIndex++) {
             var modelName = fetched[effortIndex];
+            if (gatewayClaudeModel(modelName)) {
+              // Claude Code's levels: no one-token probe of its chat completions
+              efforts[modelName] = CONVERTIGO_CLAUDE_EFFORTS.slice();
+              continue;
+            }
             var levels = Object.prototype.hasOwnProperty.call(knownEfforts, modelName) ? normalizeGatewayEfforts(knownEfforts[modelName]) : null;
             var probedAt = Number(knownEffortsAt[modelName]) || 0;
             // an explicit refresh rechecks efforts probed long ago (or before effortsAt existed), not those of the last day
@@ -9337,6 +9355,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       }
       model.provider = "convertigo";
       model.supportsImages = gatewayModelSupportsImages(alias);
+      // A Claude model of the gateway runs with the Claude harness: the Assistant starts Claude Code on its gateway name
+      // (convertigoClaudeRoute), with Claude Code's efforts.
+      var claudeModels = provider.gateway.claudeModels || {};
+      if (Object.prototype.hasOwnProperty.call(claudeModels, alias) && gatewayClaudeModel(claudeModels[alias])) {
+        model.harness = "claude";
+        model.gatewayModel = claudeModels[alias];
+        model.reasoningLevels = CONVERTIGO_CLAUDE_EFFORTS.map(function (level) {
+          return { id: level, label: level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.substring(1), description: "Claude Code effort" };
+        });
+        model.defaultReasoning = CONVERTIGO_CLAUDE_DEFAULT_EFFORT;
+        model.supportsImages = true;
+      }
       models.push(model);
     }
     provider.models = models;
@@ -12853,10 +12883,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         offeredModel.defaultReasoning = "";
       }
     }
-    var gatewayAliases = [], gatewayEfforts = {};
+    var gatewayAliases = [], gatewayEfforts = {}, gatewayClaudeModels = {};
     for (var aliasIndex = 0; aliasIndex < gatewaySpecs.length; aliasIndex++) {
       gatewayAliases.push(gatewaySpecs[aliasIndex].alias);
       if (gatewaySpecs[aliasIndex].efforts) { gatewayEfforts[gatewaySpecs[aliasIndex].alias] = gatewaySpecs[aliasIndex].efforts; }
+      // alias -> gateway name of the models the Claude harness runs (applyGatewayOfferToProvider)
+      if (gatewayClaudeModel(gatewaySpecs[aliasIndex].name)) { gatewayClaudeModels[gatewaySpecs[aliasIndex].alias] = gatewaySpecs[aliasIndex].name; }
     }
     var configuredDefault = trim(config.activeModel);
     // The Convertigo mode's default is the model nobody chose, not the active_model the last session wrote.
@@ -12871,7 +12903,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       // driving it so the Assistant never hard-codes Vibe for it.
       harness: "vibe",
       profile: resolveVibeProfile(options),
-      gateway: gatewayProfile ? { url: convertigoGatewayUrl(options), model: gatewaySpecs.length ? gatewaySpecs[0].name : convertigoGatewayModel(options), models: gatewayAliases, efforts: gatewayEfforts, apiKeyEnv: CONVERTIGO_LLM_API_KEY_ENV } : null,
+      gateway: gatewayProfile ? { url: convertigoGatewayUrl(options), model: gatewaySpecs.length ? gatewaySpecs[0].name : convertigoGatewayModel(options), models: gatewayAliases, efforts: gatewayEfforts, claudeModels: gatewayClaudeModels, apiKeyEnv: CONVERTIGO_LLM_API_KEY_ENV } : null,
       identity: gatewayProfile ? { email: studioOwnerEmail() } : null,
       status: profileSupported ? (managedVibeReady ? "ready" : "missing") : "unsupported_profile",
       ready: profileSupported && managedVibeReady,
