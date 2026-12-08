@@ -99,28 +99,41 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // gateway: mistral/zai-glm-5-3 accepted a 975,713-token input. Its runs trigger a Convertigo /compact themselves at
   // 900k, so Vibe's native compaction at 950k (of the 1M window) is only the safety net.
   // mistral/mistral-large-4 has a 1M window too (2026-10-18): same margin as GLM 5.3.
+  // mistral/deepseek-v4-1-flash-1017 (DeepSeek V4.1 Flash, Mistral Public Preview): a 1M window as Mistral's
+  // documentation gives it (docs.mistral.ai, 2026-12-08), not measured to its end: the largest prompt of the 43 calls
+  // the gateway billed on 2026-12-08 was 44,856 tokens. Same margin as the other 1M models.
   var VIBE_MODEL_COMPACT_THRESHOLDS = {
     "mistral/zai-glm-5-3": 950000,
-    "mistral/mistral-large-4": 950000
+    "mistral/mistral-large-4": 950000,
+    "mistral/deepseek-v4-1-flash-1017": 950000
   };
   // Real context window per model (Vibe max_context_length), when measured: GLM 5.3 accepted a
-  // 975,713-token prompt through the Convertigo gateway. Unknown models declare no window.
+  // 975,713-token prompt through the Convertigo gateway. Unknown models declare no window. DeepSeek V4.1 Flash: 1M from
+  // Mistral's documentation (docs.mistral.ai, 2026-12-08); largest prompt seen in the 43 calls the gateway billed on
+  // 2026-12-08: 44,856 tokens.
   var VIBE_MODEL_CONTEXT_WINDOWS = {
     "mistral/zai-glm-5-3": 1000000,
-    "mistral/mistral-large-4": 1000000
+    "mistral/mistral-large-4": 1000000,
+    "mistral/deepseek-v4-1-flash-1017": 1000000
   };
   // Output cap per request (Vibe max_output_tokens), when the model has one below its context window. Vibe 3 sends
   // max_tokens = the room left in max_context_length when no cap is declared, and Mistral Large 4 refuses more than
   // 262,144 completion tokens ("max_tokens is too large: 985451", 2026-10-20). Vibe 2 already reads the key.
+  // Vibe 3.1 (3.1.0 and 3.1.5) sends no max_tokens on an agent call, window declared or not: on the gateway's records
+  // of 2026-12-06 to 2026-12-08, 1,960 Mistral Large 4 and 36 DeepSeek V4.1 Flash agent calls went without one. So
+  // DeepSeek V4.1 Flash has no entry: the cap it accepts is not measured (it needs a direct gateway call).
   var VIBE_MODEL_MAX_OUTPUT_TOKENS = {
     "mistral/mistral-large-4": 262144
   };
   // Prices per million tokens of the gateway models ($: input, cached input, output), used for the cost of a Vibe session.
   // mistral/mistral-large-4 was fitted on 40 calls the gateway billed (2026-10-18): every one matches to the cent.
+  // mistral/deepseek-v4-1-flash-1017: Mistral's published prices (docs.mistral.ai/inference/pricing), which all 43 calls
+  // the gateway billed on 2026-12-08 match exactly (reasoning tokens count as output).
   // Other models keep the GLM 5.3 prices.
   var VIBE_MODEL_PRICES = {
     "mistral/zai-glm-5-3": { inputPrice: "1.4", cachedInputPrice: "0.14", outputPrice: "4.4" },
-    "mistral/mistral-large-4": { inputPrice: "0.68", cachedInputPrice: "0.068", outputPrice: "2.09" }
+    "mistral/mistral-large-4": { inputPrice: "0.68", cachedInputPrice: "0.068", outputPrice: "2.09" },
+    "mistral/deepseek-v4-1-flash-1017": { inputPrice: "0.3", cachedInputPrice: "0.007", outputPrice: "1.2" }
   };
   var VIBE_DEFAULT_PRICES = VIBE_MODEL_PRICES["mistral/zai-glm-5-3"];
 
@@ -143,6 +156,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // the catalog session. mistral/mistral-large-4: medium, measured on a CRM build (faster than high, same score); before,
   // its offer took the level of the session's active model, GLM 5.3's high. The gateway takes low, medium and high for it
   // (probed); where it refuses medium, the clamp (vibeThinkingFor, gatewayEffortFor) moves it up to high.
+  // mistral/deepseek-v4-1-flash-1017 has no entry: no run measured a level against another. The gateway takes low, high
+  // and max for it (probed on test-nocode, 2026-12-08; Mistral refuses medium and lists none, low, high, xhigh and
+  // max), so the profile's medium starts it on high.
   var VIBE_MODEL_DEFAULT_THINKING = {
     "mistral/mistral-large-4": "medium"
   };
@@ -379,16 +395,36 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var cached = JSON.parse(readTextFile(file));
       if (trim(cached.url) !== convertigoGatewayUrl(options)) { return null; }
       var names = normalizeGatewayModelIds(cached.models);
-      return names.length ? { models: names, at: Number(cached.at) || 0, keySha: trim(cached.keySha), efforts: cached.efforts && typeof cached.efforts === "object" ? cached.efforts : {},
-        effortsAt: cached.effortsAt && typeof cached.effortsAt === "object" ? cached.effortsAt : {} } : null;
+      return names.length ? { models: names, at: Number(cached.at) || 0, listAt: Number(cached.listAt) || 0, keySha: trim(cached.keySha), efforts: cached.efforts && typeof cached.efforts === "object" ? cached.efforts : {},
+        effortsAt: cached.effortsAt && typeof cached.effortsAt === "object" ? cached.effortsAt : {},
+        refused: cached.refused && typeof cached.refused === "object" ? cached.refused : {} } : null;
     } catch (_ignoreGatewayCacheRead) {
       return null;
     }
   }
 
+  // gateway-models.json, one file for the whole server: the listed models, when the list was read in full (at, with
+  // the effort probes) and last read at all (listAt), the efforts of each listed model, and the models the provider
+  // refused (refused: name -> when), each kept for the listed models only.
+  function writeConvertigoGatewayModelsCache(options, record) {
+    var file = convertigoGatewayModelsCacheFile(options);
+    if (file === null) { return; }
+    var keep = function (map) {
+      var kept = {};
+      for (var i = 0; map && i < record.models.length; i++) {
+        if (Object.prototype.hasOwnProperty.call(map, record.models[i])) { kept[record.models[i]] = map[record.models[i]]; }
+      }
+      return kept;
+    };
+    ensureDirectory(file.getParentFile());
+    writeTextFile(file, JSON.stringify({ url: convertigoGatewayUrl(options), at: record.at, listAt: record.listAt || record.at, keySha: record.keySha || "",
+      models: record.models, efforts: keep(record.efforts), effortsAt: keep(record.effortsAt), refused: keep(record.refused) }));
+  }
+
   var convertigoGatewayKeyRejected = false;
 
-  function fetchConvertigoGatewayModelIds(options, apiKey) {
+  // timeouts: {connect, socket} in ms (a presence read's shorter ones), else the settings read's
+  function fetchConvertigoGatewayModelIds(options, apiKey, timeouts) {
     var response = null, stream = null;
     try {
       var url = convertigoGatewayUrl(options) + "/models";
@@ -396,7 +432,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       get.setHeader("Accept", "application/json");
       get.setHeader("Authorization", "Bearer " + apiKey);
       var requestConfig = Packages.org.apache.http.client.config.RequestConfig.custom()
-        .setConnectTimeout(settingsProbeTimeout(4000)).setSocketTimeout(settingsProbeTimeout(6000)).setConnectionRequestTimeout(settingsProbeTimeout(4000)).setRedirectsEnabled(false);
+        .setConnectTimeout(settingsProbeTimeout(timeouts ? timeouts.connect : 4000)).setSocketTimeout(settingsProbeTimeout(timeouts ? timeouts.socket : 6000))
+        .setConnectionRequestTimeout(settingsProbeTimeout(timeouts ? timeouts.connect : 4000)).setRedirectsEnabled(false);
       configureHttpRequestProxy(get, requestConfig, url);
       get.setConfig(requestConfig.build());
       response = Engine.theApp.httpClient4.execute(get);
@@ -430,6 +467,54 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Vibe): 29 s of the 62 s an administrator waited on test-nocode (16/11).
   var GATEWAY_REASONING_EFFORTS = ["low", "medium", "high", "max"];
   var GATEWAY_EFFORTS_REPROBE_MS = 24 * 60 * 60 * 1000;
+
+  // A model the gateway lists but does not give to its key. Mistral answers HTTP 403 {"type": "tier_not_allowed",
+  // "code": "1910", "message": "This model is not available in your subscription tier"} for a model outside the
+  // account's tier (test-nocode, 2026-12-08: an effort probe and a Vibe 3.1.5 turn); LiteLLM passes that body on in its
+  // message, and Vibe 3.1 reports any 403 as "The model provider refused this request: <the body>". LiteLLM refuses a
+  // model the key does not hold with key_model_access_denied. /models still lists a model the provider refuses, so every
+  // turn on it failed: it goes into refused of gateway-models.json, out of the offer, until a full read of the list
+  // probes it again and the gateway takes it (convertigoGatewayModelNames, noteGatewayModelRefusal).
+  var GATEWAY_MODEL_REFUSED = "refused";
+  var GATEWAY_MODEL_REFUSAL_PATTERN = /tier_not_allowed|not available in your subscription tier|key_model_access_denied|not allowed to access model|model_not_found|does not have access to (?:the )?model/i;
+
+  function gatewayModelRefusal(value) {
+    var text = gatewayErrorTexts(value, 0, []).join("\n");
+    return text.length > 0 && GATEWAY_MODEL_REFUSAL_PATTERN.test(text);
+  }
+
+  // The listed models but those the provider refused; all of them when it refused every one.
+  function offeredGatewayModels(known) {
+    var offered = [];
+    for (var i = 0; i < known.models.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(known.refused || {}, known.models[i])) { offered.push(known.models[i]); }
+    }
+    return offered.length ? offered : known.models;
+  }
+
+  // A presence read (runtimePresenceOnly: a panel start, a conversation created) must stay fast: no settings Vibe and
+  // no effort probe. It served the cached list whatever its age, so a model added to or removed from the gateway's key
+  // reached the users only through the refresh button, a sign-in or a key change (test-nocode, 2026-12-08: a model
+  // taken off the key stayed offered to every user until someone refreshed). When the list is older than
+  // CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS, a presence read now reads /models again, the list only, with short
+  // timeouts: a new model has no efforts until a full read probes it (a full read probes the new models only, as
+  // before); a gateway that does not answer leaves the cached list; either way listAt makes the next presence reads
+  // wait the same delay again. Without a cached list it stays offline, as before.
+  var GATEWAY_MODELS_PRESENCE_TIMEOUTS = { connect: 1500, socket: 2500 };
+
+  function refreshedGatewayModelList(options, vibeHome, cached) {
+    if (cached === null || boolValue(options.dryRun, false) || now() - Math.max(Number(cached.at) || 0, Number(cached.listAt) || 0) < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) {
+      return cached;
+    }
+    var apiKey = "";
+    try { apiKey = convertigoGatewayApiKey(options, vibeHome); } catch (_ignorePresenceKey) {}
+    if (!apiKey.length) { return cached; }
+    var fetched = fetchConvertigoGatewayModelIds(options, apiKey, GATEWAY_MODELS_PRESENCE_TIMEOUTS);
+    var known = { at: cached.at, listAt: now(), keySha: cached.keySha, models: fetched.length ? fetched : cached.models,
+      efforts: cached.efforts, effortsAt: cached.effortsAt, refused: cached.refused };
+    try { writeConvertigoGatewayModelsCache(options, known); } catch (_ignorePresenceWrite) {}
+    return known;
+  }
 
   // One JSON POST to the gateway's chat completions through the engine's HTTP client and its proxy settings, as the
   // model list (fetchConvertigoGatewayModelIds): {status, text}, or null when it could not be sent or read.
@@ -466,6 +551,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (answer === null) { return "unknown"; }
     if (answer.status === 200) { return "yes"; }
     if ((answer.status === 400 || answer.status === 422) && /reasoning_effort|thinking_level/i.test(answer.text)) { return "no"; }
+    // the provider behind the gateway does not give this model to the gateway's key (convertigoGatewayModelNames)
+    if (gatewayModelRefusal(answer.text)) { return "refused"; }
     // a used-up budget refuses every probe the same way: no further one (convertigoGatewayModelNames)
     if (answer.status === 429 && gatewayBudgetError(answer.text) !== null) { return "budget"; }
     return "unknown";
@@ -484,6 +571,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     for (var i = 0; i < GATEWAY_REASONING_EFFORTS.length; i++) {
       var answer = probeGatewayModelEffort(options, apiKey, name, GATEWAY_REASONING_EFFORTS[i]);
       if (answer === "budget" && options) { options.gatewayBudgetRefused = true; }
+      if (answer === "refused") { return GATEWAY_MODEL_REFUSED; }
       if (answer === "unknown" || answer === "budget") { return null; }
       if (answer === "yes") { supported.push(GATEWAY_REASONING_EFFORTS[i]); }
     }
@@ -1555,10 +1643,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return boolValue(options.refreshModelCatalog, false) || boolValue(options.refreshProviderSettings, false) || boolValue(options.refreshUpdateCheck, false);
   }
 
-  // Mistral Large 4 accepts image inputs. GLM keeps its verified text-only behavior.
+  // Mistral Large 4 accepts image inputs. GLM keeps its verified text-only behavior. DeepSeek V4.1 Flash
+  // (deepseek-v4-1-flash-1017) takes them on the strength of Mistral's documentation (text and image input), by the
+  // user's decision of 2026-12-08, without any image sent through the gateway yet: the first Tigo turn with an image
+  // after the release that carries it is installed is the check.
   // Match the full gateway id as well as the alias used by the ACP session.
   function gatewayModelSupportsImages(name) {
-    return /^mistral-large-4(?:[-.]|$)/i.test(gatewayModelAlias(name));
+    return /^(?:mistral-large-4|deepseek-v4-1-flash)(?:[-.]|$)/i.test(gatewayModelAlias(name));
   }
 
   function vibeRuntimeCatalogNeedsRestart(entry, requestedModel) {
@@ -1578,16 +1669,20 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var listed = normalizeGatewayModelIds(options.gatewayModelIds || options.llmGatewayModels);
     if (listed.length) { return listed; }
     var cached = readConvertigoGatewayModelsCache(options);
-    if (boolValue(options.runtimePresenceOnly, false)) { return cached !== null ? cached.models : [CONVERTIGO_LLM_GATEWAY_MODEL]; }
+    if (boolValue(options.runtimePresenceOnly, false)) {
+      var known = refreshedGatewayModelList(options, vibeHome, cached);
+      return known !== null ? offeredGatewayModels(known) : [CONVERTIGO_LLM_GATEWAY_MODEL];
+    }
     var apiKey = boolValue(options.dryRun, false) ? "" : convertigoGatewayApiKey(options, vibeHome);
     // The server key's fingerprint goes with the list: a list read with another key (the symbol rotated, the key file
     // replaced) is read again at once, so a refused key shows in the settings. Per-user keys share the list (no mark).
     var serverKeySha = apiKey.length && !userGatewayKeysOn(options) ? gatewayKeyFingerprint(apiKey) : "";
     var keyChanged = cached !== null && trim(cached.keySha).length > 0 && serverKeySha.length > 0 && trim(cached.keySha) !== serverKeySha;
-    if (!gatewayModelCatalogRefreshRequested(options) && !keyChanged && cached !== null && now() - cached.at < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) { return cached.models; }
+    if (!gatewayModelCatalogRefreshRequested(options) && !keyChanged && cached !== null && now() - cached.at < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) { return offeredGatewayModels(cached); }
     if (apiKey.length) {
       var fetched = fetchConvertigoGatewayModelIds(options, apiKey);
       if (fetched.length) {
+        var refused = {};
         try {
           var knownEfforts = cached !== null ? cached.efforts : {};
           var knownEffortsAt = cached !== null && cached.effortsAt && typeof cached.effortsAt === "object" ? cached.effortsAt : {};
@@ -1599,25 +1694,30 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
             var probedAt = Number(knownEffortsAt[modelName]) || 0;
             // an explicit refresh rechecks efforts probed long ago (or before effortsAt existed), not those of the last day
             var recheck = gatewayModelCatalogRefreshRequested(options) && (probedAt <= 0 || now() - probedAt > GATEWAY_EFFORTS_REPROBE_MS);
-            if (options.gatewayBudgetRefused !== true && (levels === null || !levels.length || recheck)) {
+            // a model the provider refused is probed again until it takes it
+            var refusedAt = cached !== null && cached.refused && Object.prototype.hasOwnProperty.call(cached.refused, modelName) ? Number(cached.refused[modelName]) || 1 : 0;
+            if (refusedAt) { refused[modelName] = refusedAt; }
+            if (options.gatewayBudgetRefused !== true && (levels === null || !levels.length || recheck || refusedAt)) {
               var probedLevels = probeGatewayModelEfforts(options, apiKey, modelName);
               // A timeout, quota or access error is not evidence that reasoning is unsupported.
-              if (probedLevels !== null) { levels = probedLevels; probedAt = now(); }
+              if (probedLevels === GATEWAY_MODEL_REFUSED) {
+                refused[modelName] = now();
+              } else if (probedLevels !== null) {
+                levels = probedLevels;
+                probedAt = now();
+                delete refused[modelName];
+              }
             }
             if (levels !== null) { efforts[modelName] = levels; }
             if (levels !== null && probedAt > 0) { effortsAt[modelName] = probedAt; }
           }
-          var cacheFile = convertigoGatewayModelsCacheFile(options);
-          if (cacheFile !== null) {
-            ensureDirectory(cacheFile.getParentFile());
-            writeTextFile(cacheFile, JSON.stringify({ url: convertigoGatewayUrl(options), at: now(), keySha: serverKeySha, models: fetched, efforts: efforts, effortsAt: effortsAt }));
-          }
+          writeConvertigoGatewayModelsCache(options, { at: now(), listAt: now(), keySha: serverKeySha, models: fetched, efforts: efforts, effortsAt: effortsAt, refused: refused });
         } catch (_ignoreGatewayCacheWrite) {}
-        return fetched;
+        return offeredGatewayModels({ models: fetched, refused: refused });
       }
     }
     // Gateway unreachable or no key yet: last known offer, then the built-in model.
-    return cached !== null ? cached.models : [CONVERTIGO_LLM_GATEWAY_MODEL];
+    return cached !== null ? offeredGatewayModels(cached) : [CONVERTIGO_LLM_GATEWAY_MODEL];
   }
 
   function configuredGatewayDefaultModel() {
@@ -2450,6 +2550,57 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       }
     }
     copy.budget = { code: "budget_exceeded", scope: entry.gatewayBudgetRefusal.scope, retryable: false };
+    return copy;
+  }
+
+  // The error of a gateway Vibe turn whose model the provider refused (gatewayModelRefusal): the model goes into refused
+  // of gateway-models.json, out of the offer from the next settings read on (a start that asks for it gets the default
+  // model), and the error names the model and says so instead of the provider's body.
+  var GATEWAY_MODEL_REFUSED_EVENT_TYPES = { "turn/error": true, "acp/response_error": true };
+
+  function noteGatewayModelRefusal(entry, type, data) {
+    if (GATEWAY_MODEL_REFUSED_EVENT_TYPES[type] !== true || !entry || normalizeProvider(entry.provider) !== "vibe" || trim(entry.vibeProfile) !== "convertigo"
+        || !data || typeof data !== "object" || data.modelRefused || !gatewayModelRefusal(data)) {
+      return data;
+    }
+    var text = gatewayErrorTexts(data, 0, []).join("\n");
+    var group = /model group '([^']+)'/.exec(text);
+    var wanted = group ? group[1] : trim(entry.model);
+    var reason = /"type"\s*:\s*"([a-z_]+)"/.exec(text);
+    var options = { workspaceRoot: entry.workspaceRoot };
+    var name = "";
+    try {
+      var cached = readConvertigoGatewayModelsCache(options);
+      for (var i = 0; cached !== null && i < cached.models.length; i++) {
+        if (cached.models[i] === wanted || gatewayModelAlias(cached.models[i]) === gatewayModelAlias(wanted)) { name = cached.models[i]; }
+      }
+      if (name.length) {
+        cached.refused[name] = now();
+        writeConvertigoGatewayModelsCache(options, cached);
+      }
+    } catch (_ignoreRefusalRecord) {}
+    var alias = gatewayModelAlias(name || wanted);
+    var message = "model_not_allowed: The gateway does not give access to the model " + alias +
+      (reason ? " (" + reason[1] + ")" : "") + ". Choose another model.";
+    var shallow = function (value) {
+      var copied = {};
+      for (var key in value) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) { copied[key] = value[key]; }
+      }
+      return copied;
+    };
+    var copy = shallow(data);
+    // turn/error carries the ACP error, acp/response_error the whole response
+    if (copy.error && typeof copy.error === "object") {
+      copy.error = shallow(copy.error);
+      copy.error.message = message;
+    }
+    if (copy.response && typeof copy.response === "object" && copy.response.error && typeof copy.response.error === "object") {
+      copy.response = shallow(copy.response);
+      copy.response.error = shallow(copy.response.error);
+      copy.response.error.message = message;
+    }
+    copy.modelRefused = { code: "model_not_allowed", model: alias, retryable: false };
     return copy;
   }
 
@@ -14928,7 +15079,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       index: entry.nextIndex++,
       at: now(),
       type: String(type),
-      data: normalizedBudgetEventData(String(type), withGatewayBudgetRefusal(entry, String(type), redactUserGatewayKey(entry, data || {})))
+      data: normalizedBudgetEventData(String(type), withGatewayBudgetRefusal(entry, String(type), noteGatewayModelRefusal(entry, String(type), redactUserGatewayKey(entry, data || {}))))
     };
     // Every provider reports its turns with these three events: keep a common "turn running"
     // flag so interrupt() needs no provider-specific state. Only the end of the running turn's request ends it: a second

@@ -703,6 +703,14 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
 
 ## Vibe Integration
 
+- Gateway model list (`gateway-models.json`): presence reads must stay fast,
+  but they refresh a list older than 5 min by reading `/models` alone, with
+  short timeouts and no effort probe; full reads probe new models only. A model
+  the provider refuses (`tier_not_allowed`, `key_model_access_denied`) is kept
+  in `refused`, out of the offer, until a full read probes it successfully.
+  Per-model specs (`VIBE_MODEL_*`) need a source in their comment: measured on
+  the gateway or published. Tests: `node --test
+  tests/gateway_models_refresh.test.js`.
 - Managed Mistral GLM presets use `mistral-direct` with `backend = "generic"`
   and `api_style = "reasoning"`. The OpenAI adapter stringifies Mistral's
   thinking blocks into the answer; the reasoning adapter preserves separate
