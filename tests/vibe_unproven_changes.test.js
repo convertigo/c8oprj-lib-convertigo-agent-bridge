@@ -120,9 +120,29 @@ test("a success claim, in French or English, as whole words and not negated; a m
     assert.equal(sandbox.vibeClaimsSuccess(text), true, text);
   }
   for (const text of ["Le formulaire ne fonctionne pas encore.", "Le build n'est pas fonctionnel.", "It is not working yet.", "The page isn't working.",
-    "J'ai ajout\u00e9 le champ.", "Voici le plan.", "unfixed", "networking", "dysfonctionnement"]) {
+    "Voici le plan.", "unfixed", "networking", "dysfonctionnement"]) {
     assert.equal(sandbox.vibeClaimsSuccess(text), false, text);
   }
+});
+
+// ACOSS, 29/11 (feedback group 4147ed1b): a turn ended on three UI changes nothing had shown, with an answer that said
+// what was made ("j'ai ajout\u00e9", "termin\u00e9") but none of the words above: it was not asked to prove them.
+test("the words that say a change was made are success claims too, and a noun, a plan or a negation is not", () => {
+  for (const text of ["J'ai ajout\u00e9 le champ.", "Termin\u00e9 : la page liste les dossiers.", "C'est fait.", "C\u2019est fait, la colonne s'affiche.",
+    "Tout est fait.", "J'ai cr\u00e9\u00e9 la s\u00e9quence et modifi\u00e9 la page.", "Les filtres sont ajout\u00e9s.", "Le th\u00e8me est appliqu\u00e9.",
+    "J'ai mis \u00e0 jour l'\u00e9cran.", "La page est mise \u00e0 jour.", "Le formulaire est publi\u00e9.", "La validation est maintenant en place.",
+    "Modification effectu\u00e9e.", "Done: the list shows the orders.", "I added the column.", "The page is updated.", "Created the sequence and the page.",
+    "Implemented the filter.", "The theme is applied.", "The check is now in place.", "All set."]) {
+    assert.equal(sandbox.vibeClaimsSuccess(text), true, text);
+  }
+  for (const text of ["Je n'ai pas encore ajout\u00e9 le champ.", "Je vais ajouter le champ.", "La mise \u00e0 jour du formulaire prendra une minute.",
+    "Je vais mettre en place la validation.", "En fait, la colonne existe.", "Voulez-vous que je cr\u00e9e la page ?", "I have not added the column yet.",
+    "I haven't created it.", "The column created_at is read.", "Update the field next.", "Pour terminer, ouvrez la page.", "terminal"]) {
+    assert.equal(sandbox.vibeClaimsSuccess(text), false, text);
+  }
+});
+
+test("a mention that something is not verified", () => {
   for (const text of ["SeqA est corrig\u00e9e mais non v\u00e9rifi\u00e9e.", "Je n'ai pas pu v\u00e9rifier la page.", "Il reste \u00e0 v\u00e9rifier l'\u00e9cran.",
     "La s\u00e9quence n'a pas \u00e9t\u00e9 test\u00e9e.", "Fixed, but not verified.", "I could not verify the page.", "The change is unverified."]) {
     assert.equal(sandbox.vibeSaysUnverified(text), true, text);
@@ -179,7 +199,7 @@ test("a UI change a Playwright browser call proved after it is dropped; one befo
 });
 
 test("an answer that already says what is not verified, or claims nothing, is not nudged but the warning is pushed", () => {
-  for (const text of ["SaveOrder est corrig\u00e9e mais non v\u00e9rifi\u00e9e.", "J'ai modifi\u00e9 SaveOrder."]) {
+  for (const text of ["SaveOrder est corrig\u00e9e mais non v\u00e9rifi\u00e9e.", "Voici ce que j'ai lu dans SaveOrder."]) {
     const entry = turn(10);
     proofState("agent-conv-1", [item("Shop.sq:SaveOrder", "backend", clock + 1)]);
     clock += 10;
@@ -188,6 +208,16 @@ test("an answer that already says what is not verified, or claims nothing, is no
     const warning = types(entry, "warning").find((event) => event.data.reason === "unverified_changes").data;
     assert.equal(warning.nudged, false, text);
     assert.equal(warning.count, 1);
+  }
+});
+
+test("an answer that says it changed something nothing proved gets the proof prompt (ACOSS 29/11)", () => {
+  for (const text of ["J'ai modifi\u00e9 SaveOrder.", "Termin\u00e9, c'est fait.", "Done: SaveOrder now checks the stock."]) {
+    const entry = turn(10);
+    proofState("agent-conv-1", [item("Shop.sq:SaveOrder", "backend", clock + 1)]);
+    clock += 10;
+    play(entry, [say(text), answer(10)]);
+    assert.equal(prompts(entry).length, 1, text);
   }
 });
 
