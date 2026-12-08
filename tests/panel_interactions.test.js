@@ -54,6 +54,15 @@ test('a question goes to a panel that shows questions, and its answer goes back 
   assert.equal(s.C8O.agentBridge.answerInteraction({ handle: 'h1', requestId: request.requestId, action: 'decline' }).status, 'not_pending', 'answered once');
 });
 
+test('the answers may come as text that is not a JS string (a java.lang.String sequence variable)', () => {
+  const { s, entry, answers, events } = harness({ panelQuestions: true });
+  s.handleAgentRequest(entry, question);
+  const requestId = events.find(e => e.type === 'question/request').data.requestId;
+  const javaString = { toString: () => '{"q0":"Test"}', [Symbol.toStringTag]: 'JavaObject' };
+  assert.equal(s.C8O.agentBridge.answerInteraction({ handle: 'h1', requestId, action: 'accept', content: javaString }).status, 'answered');
+  assert.deepEqual(answers, [{ id: 7, result: { action: 'accept', content: { q0: 'Test' } } }]);
+});
+
 test('without the panel, or past its timeout, a question is cancelled', () => {
   const plainPanel = harness({});
   plainPanel.s.handleAgentRequest(plainPanel.entry, question);

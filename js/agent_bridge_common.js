@@ -15818,9 +15818,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         return { ok: false, status: "error", error: "action must be accept, decline or cancel", timestamp: now() };
       }
       var content = options.content;
-      if (typeof content === "string") {
+      // A sequence variable reaches Rhino as a java.lang.String, not a JS string: anything but an object is JSON text.
+      if (content !== null && typeof content !== "undefined" && Object.prototype.toString.call(content) !== "[object Object]") {
+        var contentText = trim(String(content));
         try {
-          content = trim(content).length ? JSON.parse(content) : null;
+          content = contentText.length ? JSON.parse(contentText) : null;
         } catch (_badContent) {
           return { ok: false, status: "error", error: "content must be a JSON object", timestamp: now() };
         }
