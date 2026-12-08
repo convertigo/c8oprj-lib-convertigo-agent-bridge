@@ -19,6 +19,7 @@
   ↓agent_codex_setup [sequences.GenericSequence]: 🗏 sequences/agent_codex_setup.yaml
   ↓agent_codex_start [sequences.GenericSequence]: 🗏 sequences/agent_codex_start.yaml
   ↓agent_events [sequences.GenericSequence]: 🗏 sequences/agent_events.yaml
+  ↓agent_interaction_answer [sequences.GenericSequence]: 🗏 sequences/agent_interaction_answer.yaml
   ↓agent_interrupt [sequences.GenericSequence]: 🗏 sequences/agent_interrupt.yaml
   ↓agent_python_setup [sequences.GenericSequence]: 🗏 sequences/agent_python_setup.yaml
   ↓agent_quota [sequences.GenericSequence]: 🗏 sequences/agent_quota.yaml

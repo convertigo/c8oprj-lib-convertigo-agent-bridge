@@ -15691,10 +15691,187 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return "";
   }
 
+  // Interactions the panel answers: the agent's questions (ACP elicitation/create, Vibe's ask_user_question) and, in the
+  // "ask" permission mode, its permission requests. The Bridge holds the agent's request, pushes question/request or
+  // permission/request, and answers the agent when the panel calls agent_interaction_answer. A request left unanswered
+  // is cancelled (question/expired, permission/expired: a permission then gets reject_once) after its timeout, and a
+  // stopped turn cancels its pending requests. Both are offered only to a panel that said it shows them
+  // (panelInteractions at start), so an older Assistant keeps the former behaviour.
+  var INTERACTION_QUESTION_TIMEOUT_MILLIS = 10 * 60 * 1000;
+  var INTERACTION_PERMISSION_TIMEOUT_MILLIS = 5 * 60 * 1000;
+
+  function panelInteractionsOf(options) {
+    var raw = options ? (typeof options.panelInteractions !== "undefined" ? options.panelInteractions : optionOrRequest(options, "panelInteractions")) : "";
+    var text = String(raw == null ? "" : raw).toLowerCase();
+    return { questions: /(^|[,\s])questions($|[,\s])/.test(text), permissions: /(^|[,\s])permissions($|[,\s])/.test(text) };
+  }
+
+  function nextInteractionId(entry, kind) {
+    entry.interactionCounter = Number(entry.interactionCounter || 0) + 1;
+    return kind + "-" + now().toString(36) + "-" + entry.interactionCounter;
+  }
+
+  function pendingInteractions(entry) {
+    if (!entry.pendingInteractions) {
+      entry.pendingInteractions = {};
+    }
+    return entry.pendingInteractions;
+  }
+
+  function holdQuestion(entry, message, params) {
+    var requestId = nextInteractionId(entry, "question");
+    var timeout = INTERACTION_QUESTION_TIMEOUT_MILLIS;
+    pendingInteractions(entry)[requestId] = { kind: "question", messageId: message.id, at: now(), expiresAt: now() + timeout };
+    pushEvent(entry, "question/request", {
+      requestId: requestId,
+      sessionId: params.sessionId || params.session_id || "",
+      toolCallId: params.toolCallId || params.tool_call_id || "",
+      message: String(params.message || ""),
+      schema: params.requestedSchema || params.requested_schema || null,
+      expiresInMs: timeout
+    });
+    return requestId;
+  }
+
+  function holdPermission(entry, message, params) {
+    var requestId = nextInteractionId(entry, "permission");
+    var timeout = INTERACTION_PERMISSION_TIMEOUT_MILLIS;
+    var options = params.options || [];
+    var offered = [];
+    for (var i = 0; i < options.length; i++) {
+      var option = options[i] || {};
+      offered.push({
+        optionId: String(option.optionId || option.option_id || option.id || ""),
+        name: String(option.name || ""),
+        kind: String(option.kind || "")
+      });
+    }
+    pendingInteractions(entry)[requestId] = { kind: "permission", messageId: message.id, options: offered, at: now(), expiresAt: now() + timeout };
+    var toolCall = params.toolCall || params.tool_call || null;
+    pushEvent(entry, "permission/request", {
+      requestId: requestId,
+      sessionId: params.sessionId || params.session_id || "",
+      title: permissionToolTitle(entry, toolCall),
+      toolCall: toolCall,
+      options: offered,
+      expiresInMs: timeout
+    });
+    return requestId;
+  }
+
+  // Cancels the requests past their timeout (reason "expired") or all of them (a stopped turn, a closed process).
+  function settleInteractions(entry, reason, all) {
+    var pending = entry && entry.pendingInteractions;
+    if (!pending) {
+      return 0;
+    }
+    var count = 0;
+    var ids = [];
+    for (var id in pending) {
+      if (Object.prototype.hasOwnProperty.call(pending, id)) {
+        ids.push(id);
+      }
+    }
+    for (var i = 0; i < ids.length; i++) {
+      var item = pending[ids[i]];
+      if (!item || (!all && now() < Number(item.expiresAt || 0))) {
+        continue;
+      }
+      delete pending[ids[i]];
+      count++;
+      try {
+        if (item.kind === "question") {
+          sendJsonResponse(entry, item.messageId, { action: "cancel" });
+          pushEvent(entry, reason === "expired" ? "question/expired" : "question/resolved", { requestId: ids[i], action: "cancel", reason: reason });
+        } else {
+          var rejectId = chooseRejectOption(item.options || []);
+          sendJsonResponse(entry, item.messageId, { outcome: rejectId.length ? { outcome: "selected", optionId: rejectId } : { outcome: "cancelled" } });
+          pushEvent(entry, reason === "expired" ? "permission/expired" : "permission/cancelled", { requestId: ids[i], optionId: rejectId || null, reason: reason });
+        }
+      } catch (e) {
+        entry.lastError = String(e);
+      }
+    }
+    return count;
+  }
+
+  // The panel's answer: a question gets {action, content}, a permission one of the options it was offered.
+  C8O.agentBridge.answerInteraction = function (options) {
+    options = options || {};
+    var handle = resolveHandle(options.handle);
+    if (!handle.length) {
+      return { ok: false, status: "error", error: "handle is required", timestamp: now() };
+    }
+    var entry = getRegistry().get(handle);
+    if (entry === null || typeof entry === "undefined") {
+      return { ok: false, status: "not_found", handle: handle, timestamp: now() };
+    }
+    var requestId = trim(options.requestId);
+    var pending = pendingInteractions(entry);
+    var item = requestId.length ? pending[requestId] : null;
+    if (!item) {
+      return { ok: false, status: "not_pending", handle: handle, requestId: requestId, timestamp: now() };
+    }
+    if (item.kind === "question") {
+      var action = trim(options.action).toLowerCase();
+      if (action !== "accept" && action !== "decline" && action !== "cancel") {
+        return { ok: false, status: "error", error: "action must be accept, decline or cancel", timestamp: now() };
+      }
+      var content = options.content;
+      // A sequence variable reaches Rhino as a java.lang.String, not a JS string: anything but an object is JSON text.
+      if (content !== null && typeof content !== "undefined" && Object.prototype.toString.call(content) !== "[object Object]") {
+        var contentText = trim(String(content));
+        try {
+          content = contentText.length ? JSON.parse(contentText) : null;
+        } catch (_badContent) {
+          return { ok: false, status: "error", error: "content must be a JSON object", timestamp: now() };
+        }
+      }
+      if (action === "accept" && (!content || typeof content !== "object" || Array.isArray(content))) {
+        return { ok: false, status: "error", error: "an accepted question needs its content", timestamp: now() };
+      }
+      delete pending[requestId];
+      sendJsonResponse(entry, item.messageId, action === "accept" ? { action: "accept", content: content } : { action: action });
+      pushEvent(entry, "question/resolved", { requestId: requestId, action: action, content: action === "accept" ? content : null });
+      return { ok: true, status: "answered", handle: handle, requestId: requestId, timestamp: now() };
+    }
+    var optionId = trim(options.optionId);
+    var offered = false;
+    for (var i = 0; i < (item.options || []).length; i++) {
+      if (item.options[i].optionId === optionId) {
+        offered = true;
+      }
+    }
+    if (!offered) {
+      return { ok: false, status: "error", error: "optionId is not one of the options offered", timestamp: now() };
+    }
+    delete pending[requestId];
+    sendJsonResponse(entry, item.messageId, { outcome: { outcome: "selected", optionId: optionId } });
+    pushEvent(entry, "permission/selected", { requestId: requestId, optionId: optionId, byUser: true });
+    return { ok: true, status: "answered", handle: handle, requestId: requestId, timestamp: now() };
+  };
+
   function handleAgentRequest(entry, message) {
     var method = String(message.method || "");
     var params = message.params || {};
     pushEvent(entry, "acp/request_from_agent", { method: method, id: message.id || null, params: params });
+
+    if (method === "elicitation/create") {
+      // A question of the agent (Vibe's ask_user_question): held for the panel when it shows questions, else cancelled
+      // (the agent then goes on without the answer, as when the user dismisses the question).
+      if (entry.panelQuestions === true && String(params.mode || "form") === "form") {
+        holdQuestion(entry, message, params);
+      } else {
+        sendJsonResponse(entry, message.id, { action: "cancel" });
+      }
+      return;
+    }
+
+    if (method === "session/request_permission" && entry.permissionMode === "ask" && entry.panelPermissions === true
+      && entry.noCode !== true && !noCodePermissionRefused(entry, params)) {
+      holdPermission(entry, message, params);
+      return;
+    }
 
     if (method === "session/request_permission") {
       if (noCodePermissionRefused(entry, params)) {
@@ -17939,6 +18116,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     // A stop stops the conversation's sub-agents too, its turn already over or its process gone.
     stopConversationSubagents(entry, "its conversation was stopped");
+    // and cancels the questions and permissions waiting for the panel
+    if (typeof settleInteractions === "function") {
+      settleInteractions(entry, "interrupted", true);
+    }
     // A turn the Bridge holds while it gets the Convertigo MCP back ends at once.
     if (abortVibeMcpRecovery(entry, "interrupted")) {
       return { ok: true, status: "interrupted", handle: handle, state: statusOf(entry), timestamp: now() };
@@ -18040,6 +18221,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
     // the Assistant's answer to mcpTokenRenewal "needed" (its event read creates the token in its user's session)
     acceptMcpTokenRenewal(entry, optionOrRequest(options, "mcpBearerTokenHandle"));
+    // a question or a permission the panel left unanswered past its timeout is cancelled
+    if (typeof settleInteractions === "function") {
+      settleInteractions(entry, "expired", false);
+    }
     var cursor = intValue(options.cursor, 0, 0, 2147483647);
     var limit = intValue(options.limit, DEFAULT_EVENT_LIMIT, 1, MAX_EVENT_LIMIT);
     var waitMs = intValue(options.waitMs, 25000, 0, 30000);

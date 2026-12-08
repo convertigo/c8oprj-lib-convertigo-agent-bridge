@@ -12,7 +12,8 @@ comment: Send a prompt to a running Vibe ACP session. By default the call return
       messageId: typeof messageId === "undefined" ? "" : messageId,
       waitForCompletion: typeof waitForCompletion === "undefined" ? false : waitForCompletion,
       requestTimeoutMs: typeof requestTimeoutMs === "undefined" ? "" : requestTimeoutMs,
-      agentRevealMode: typeof agentRevealMode === "undefined" ? "" : agentRevealMode
+      agentRevealMode: typeof agentRevealMode === "undefined" ? "" : agentRevealMode,
+      permissionMode: typeof permissionMode === "undefined" ? "" : permissionMode
     });'
 ↓result [steps.JsonToXmlStep-1781600000302]: 
   jsonObject: 
@@ -63,3 +64,6 @@ comment: Send a prompt to a running Vibe ACP session. By default the call return
     - ↑traceable: false
     - →→: xd8e180806a1c1d83a6255212121ab827
   visibility: 15
+↓permissionMode [variables.RequestableVariable-1797100000502]: 
+  comment: ask - the agent permission requests of this turn wait for the panel (permission/request); auto (default) - the Bridge answers them.
+  description: ask - the agent permission requests of this turn wait for the panel (permission/request); auto (default) - the Bridge answers them.

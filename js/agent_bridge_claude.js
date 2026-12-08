@@ -2948,6 +2948,11 @@
         if (inputSummary && entry.claudeToolCalls[block.id]) {
           entry.claudeToolCalls[block.id].input = inputSummary;
         }
+        // The changes of an edit or a write, from its whole input: the panel shows them as a diff.
+        var inputDiffs = claudeInputDiffs(block.name, block.input);
+        if (inputDiffs.length && entry.claudeToolCalls[block.id]) {
+          entry.claudeToolCalls[block.id].diffs = inputDiffs;
+        }
         var skillSlugs = claudeManagedSkillSlugsOfToolUse(entry, block);
         if (skillSlugs.length && entry.claudeToolCalls[block.id]) {
           entry.claudeToolCalls[block.id].skillSlugs = skillSlugs;
@@ -3089,6 +3094,7 @@
       if (known && known.skillSlugs && !failed) {
         claudeRecordManagedSkillReads(entry, known.skillSlugs);
       }
+      var resultDiffs = failed ? [] : claudeResultDiffs(message.tool_use_result);
       pushEvent(entry, "tool/update", {
         title: known ? known.title : "tool",
         toolName: known ? known.name : "",
@@ -3096,9 +3102,94 @@
         callId: callId,
         detail: claudePreview(block.content),
         input: known && known.input ? known.input : undefined,
+        diffs: resultDiffs.length ? resultDiffs : (known && known.diffs && !failed ? known.diffs : undefined),
         provider: "claude"
       });
     }
+  }
+
+  // The changes of an Edit, a MultiEdit or a Write as diffs [{path, oldText, newText}], 8,000 characters in all, each side
+  // cut at 4,000: the Assistant lays them out as Vibe does. Write gives the new content (its old one is in the result).
+  var CLAUDE_DIFF_SIDE_MAX = 4000;
+  var CLAUDE_DIFF_TOTAL_MAX = 8000;
+
+  function claudeBoundedDiffs(list) {
+    var out = [];
+    var used = 0;
+    for (var i = 0; i < list.length && used < CLAUDE_DIFF_TOTAL_MAX && out.length < 20; i++) {
+      var diff = list[i] || {};
+      var before = diff.oldText == null ? "" : String(diff.oldText);
+      var after = diff.newText == null ? "" : String(diff.newText);
+      if (!before.length && !after.length) {
+        continue;
+      }
+      var cut = before.length > CLAUDE_DIFF_SIDE_MAX || after.length > CLAUDE_DIFF_SIDE_MAX;
+      var item = { path: String(diff.path || ""), oldText: before.substring(0, CLAUDE_DIFF_SIDE_MAX), newText: after.substring(0, CLAUDE_DIFF_SIDE_MAX) };
+      if (diff.startLine) {
+        item.startLine = Number(diff.startLine);
+      }
+      if (cut) {
+        item.truncated = true;
+      }
+      used += item.oldText.length + item.newText.length;
+      out.push(item);
+    }
+    return out;
+  }
+
+  function claudeInputDiffs(name, input) {
+    if (!input || typeof input !== "object") {
+      return [];
+    }
+    var tool = String(name || "");
+    var path = String(input.file_path || input.notebook_path || input.path || "");
+    if (tool === "Edit" && (input.old_string != null || input.new_string != null)) {
+      return claudeBoundedDiffs([{ path: path, oldText: input.old_string, newText: input.new_string }]);
+    }
+    if (tool === "MultiEdit" && input.edits && input.edits.length != null) {
+      var list = [];
+      for (var i = 0; i < input.edits.length; i++) {
+        var edit = input.edits[i] || {};
+        list.push({ path: path, oldText: edit.old_string, newText: edit.new_string });
+      }
+      return claudeBoundedDiffs(list);
+    }
+    if (tool === "Write" && input.content != null) {
+      return claudeBoundedDiffs([{ path: path, oldText: "", newText: input.content }]);
+    }
+    return [];
+  }
+
+  // Claude's structured result of an edit or a write (tool_use_result.structuredPatch): each hunk as a diff with its
+  // start line, so the panel numbers its rows; a created file gives its whole content.
+  function claudeResultDiffs(result) {
+    if (!result || typeof result !== "object") {
+      return [];
+    }
+    var path = String(result.filePath || result.file_path || "");
+    var hunks = result.structuredPatch && result.structuredPatch.length != null ? result.structuredPatch : [];
+    var list = [];
+    for (var i = 0; i < hunks.length; i++) {
+      var hunk = hunks[i] || {};
+      var lines = hunk.lines && hunk.lines.length != null ? hunk.lines : [];
+      var before = [];
+      var after = [];
+      for (var j = 0; j < lines.length; j++) {
+        var line = String(lines[j]);
+        var sign = line.charAt(0);
+        if (sign === "-" || sign === " ") {
+          before.push(line.substring(1));
+        }
+        if (sign === "+" || sign === " ") {
+          after.push(line.substring(1));
+        }
+      }
+      list.push({ path: path, oldText: before.join("\n"), newText: after.join("\n"), startLine: hunk.newStart || hunk.oldStart || 0 });
+    }
+    if (!list.length && result.type === "create" && result.content != null) {
+      list.push({ path: path, oldText: "", newText: result.content, startLine: 1 });
+    }
+    return claudeBoundedDiffs(list);
   }
 
   // The scalar arguments of a call (file_path, path, filename, a command...), each cut to 300 characters: enough for the
