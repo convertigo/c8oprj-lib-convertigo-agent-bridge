@@ -947,6 +947,18 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   `costAmount`/`costCurrency` and `sessionTokens` are the whole session, every
   model included; a cost is null when one model of the session has none. Codex
   and Claude conversations do not read the vision calls yet.
+- The MCP's verifier and `image-describe` follow the conversation's model when
+  it reads images and the gateway gives access to it, else Large 4 (measured
+  08/12, AB-99). At each prompt of a gateway Vibe conversation and whenever its
+  model changes, `publishConversationVisionModel` puts
+  `{"v":1, at, model, visionModel}` under
+  `lib_ConvertigoAgentBridge.conversationModels` of the server store, keyed by
+  `mcpConversationId` (`docs/bridge-contract.md`). `visionModel` is the gateway
+  name, or "" for a model without images (`gatewayModelSupportsImages`), refused
+  (`refused` of gateway-models.json), run by the other gateway agent runtime
+  (`gatewayClaudeModel`) or not listed. A model chosen during a conversation
+  changes no MCP header, hence the store.
+  Run `node --test tests/conversation_vision_model.test.js`.
 - Run `node tests/agent_quota.test.js`, `node tests/claude_provider.test.js` and
   `node tests/agent_bridge_runtime.test.js` after changing this contract.
 

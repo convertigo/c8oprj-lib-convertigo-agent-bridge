@@ -434,7 +434,9 @@ la lecture complete suivante, qui ne sonde que lui. Si la passerelle ne repond
 pas, la liste en cache reste, et la lecture suivante attend de nouveau 5 min.
 
 Quand le fournisseur derriere la passerelle refuse le modele d'un tour (Mistral
-`tier_not_allowed`, code 1910, HTTP 403 ; LiteLLM `key_model_access_denied`),
+`tier_not_allowed`, code 1910, HTTP 403 ; LiteLLM `key_model_access_denied` ;
+passerelle Convertigo `team_model_access_denied`, HTTP 403, "is not available
+for this API key"),
 le `turn/error` et l'`acp/response_error` du tour portent
 `modelRefused: {code: "model_not_allowed", model: "<alias>", retryable: false}`
 et leur message d'erreur devient `model_not_allowed: The gateway does not give
@@ -443,6 +445,22 @@ corps du fournisseur. Le modele sort de l'offre (`refused` du fichier) jusqu'a
 ce qu'une lecture complete le sonde de nouveau et que la passerelle l'accepte ;
 un demarrage qui le demande recoit le modele par defaut. Une sonde d'effort
 refusee de la meme facon le retire aussi.
+
+Le modele de vision de la conversation, pour lib_ConvertigoMCP : son
+verificateur (`subagent-run` profil `verifier`, `browser-verify`) et
+`image-describe` (aussi derriere les captures d'apercu No Code) suivent le
+modele de la conversation quand il lit les images et que la passerelle y donne
+acces, sinon `mistral/mistral-large-4`. A chaque prompt d'une conversation Vibe
+de la passerelle, et a chaque changement de son modele, le Bridge ecrit dans
+`context.server`, sous `lib_ConvertigoAgentBridge.conversationModels`, une map
+de l'id de conversation (`X-Convertigo-Conversation-Id`) vers une chaine JSON
+`{"v":1, "at", "model": "<nom passerelle du modele>", "visionModel": "<ce nom,
+ou vide>"}`. `visionModel` est vide pour un modele sans images (GLM 5.3), refuse
+(`refused` de `gateway-models.json`), mene par l'autre runtime d'agent de la
+passerelle (`gatewayClaudeModel`), ou absent de la liste.
+Les entrees de plus de 24 h partent, 500 conversations au plus. Le MCP garde
+Large 4 sans entree, et y revient si la passerelle refuse le modele ou si son
+premier appel echoue.
 
 Dans ce prototype, les demandes ACP `session/request_permission` sont traitees
 automatiquement en selectionnant l'option `allow_once` ou une option

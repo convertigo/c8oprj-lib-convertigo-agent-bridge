@@ -179,6 +179,9 @@ test("the effort probe tells a refused model from a timeout or a budget", () => 
     assert.equal(probeGatewayModelEffort({}, "synthetic-test-key", DEEPSEEK, "medium"), "no");
     answers.push(null);
     assert.equal(probeGatewayModelEffort({}, "synthetic-test-key", DEEPSEEK, "low"), "unknown");
+    // the Convertigo gateway for a model the key's team does not hold (bench key on DeepSeek, 2026-12-09)
+    answers.push({ status: 403, text: JSON.stringify({ error: { message: "The requested model 'mistral/deepseek-v4-1-flash-1017' is not available for this API key, or the model name is invalid. Check the models available to you and try again.", type: "team_model_access_denied", param: "model", code: "403" } }) });
+    assert.equal(probeGatewayModelEffort({}, "synthetic-test-key", DEEPSEEK, "low"), "refused");
     answers.push({ status: 403, text: "{\"type\":\"tier_not_allowed\"}" });
     assert.equal(probeGatewayModelEfforts({}, "synthetic-test-key", DEEPSEEK), GATEWAY_MODEL_REFUSED, "one request, then it stops");
     assert.equal(answers.length, 0);

@@ -485,11 +485,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // "code": "1910", "message": "This model is not available in your subscription tier"} for a model outside the
   // account's tier (test-nocode, 2026-12-08: an effort probe and a Vibe 3.1.5 turn); LiteLLM passes that body on in its
   // message, and Vibe 3.1 reports any 403 as "The model provider refused this request: <the body>". LiteLLM refuses a
-  // model the key does not hold with key_model_access_denied. /models still lists a model the provider refuses, so every
+  // model the key does not hold with key_model_access_denied, and the Convertigo gateway a model its key's team does not
+  // hold with HTTP 403 team_model_access_denied, "The requested model '<name>' is not available for this API key" (the
+  // bench key on DeepSeek, 2026-12-09). /models still lists a model the provider refuses, so every
   // turn on it failed: it goes into refused of gateway-models.json, out of the offer, until a full read of the list
   // probes it again and the gateway takes it (convertigoGatewayModelNames, noteGatewayModelRefusal).
   var GATEWAY_MODEL_REFUSED = "refused";
-  var GATEWAY_MODEL_REFUSAL_PATTERN = /tier_not_allowed|not available in your subscription tier|key_model_access_denied|not allowed to access model|model_not_found|does not have access to (?:the )?model/i;
+  var GATEWAY_MODEL_REFUSAL_PATTERN = /tier_not_allowed|not available in your subscription tier|key_model_access_denied|team_model_access_denied|is not available for this API key|not allowed to access model|model_not_found|does not have access to (?:the )?model/i;
 
   function gatewayModelRefusal(value) {
     var text = gatewayErrorTexts(value, 0, []).join("\n");
@@ -1670,6 +1672,81 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Match the full gateway id as well as the alias used by the ACP session.
   function gatewayModelSupportsImages(name) {
     return /^(?:mistral-large-4|deepseek-v4-1-flash)(?:[-.]|$)/i.test(gatewayModelAlias(name));
+  }
+
+  // The vision model of a Tigo conversation, for the Convertigo MCP of the same engine -------------------------------
+  //
+  // lib_ConvertigoMCP's verifier (subagent-run, browser-verify) and image-describe (also behind the No Code preview
+  // captures) called mistral/mistral-large-4 whatever the conversation. Measured on 08/12 (AB-99): DeepSeek V4.1 Flash
+  // found the same seeded defects with no false alarm, 4.2 times faster and 2.1 times cheaper. So these tools follow the
+  // conversation's model when it reads images and the gateway gives access to it, else keep Large 4. The Bridge knows
+  // both (gatewayModelSupportsImages, refused of gateway-models.json): at each prompt of a gateway Vibe conversation and
+  // whenever its model changes (a model chosen during a conversation changes no MCP header), it puts under
+  // CONVERSATION_MODELS_KEY of the server store a map from the conversation id (X-Convertigo-Conversation-Id) to a JSON
+  // string {"v":1, "at", "model": the gateway name of the conversation's model, "visionModel": that name when the MCP
+  // may use it, else ""}. Entries older than CONVERSATION_MODEL_KEEP_MS go. An older MCP reads nothing: Large 4.
+  var CONVERSATION_MODELS_KEY = "lib_ConvertigoAgentBridge.conversationModels";
+  var CONVERSATION_MODEL_KEEP_MS = 24 * 3600 * 1000;
+  var CONVERSATION_MODELS_MAX = 500;
+
+  // {model, visionModel} of the model (a gateway name or the alias Vibe shows) of a gateway conversation, with the
+  // cached list of gateway-models.json: its listed name, and that name again when it reads images, the provider did not
+  // refuse it and it runs on the chat completions (not a model of the other gateway agent runtime, gatewayClaudeModel). A
+  // model the list does not name has no vision model: the MCP could not name it to the gateway.
+  function conversationVisionModel(model, cached) {
+    var wanted = trim(model);
+    var names = cached && cached.models ? cached.models : [];
+    var name = "";
+    for (var i = 0; wanted.length && i < names.length && !name.length; i++) {
+      if (names[i] === wanted || gatewayModelAlias(names[i]) === gatewayModelAlias(wanted)) {
+        name = names[i];
+      }
+    }
+    var refused = name.length && cached && cached.refused && Object.prototype.hasOwnProperty.call(cached.refused, name);
+    return {
+      model: name || wanted,
+      visionModel: name.length && !refused && !gatewayClaudeModel(name) && gatewayModelSupportsImages(name) ? name : ""
+    };
+  }
+
+  // Puts the conversation's vision model in the server store for the MCP; true when written.
+  function publishConversationVisionModel(entry) {
+    try {
+      var id = trim(entry && entry.mcpConversationId);
+      if (!/^[A-Za-z0-9._-]{1,128}$/.test(id) || normalizeProvider(entry.provider) !== "vibe" || trim(entry.vibeProfile) !== "convertigo") {
+        return false;
+      }
+      var store = getServerStore();
+      if (store === null || typeof store === "undefined") {
+        return false;
+      }
+      var record = conversationVisionModel(entry.model, readConvertigoGatewayModelsCache({ workspaceRoot: entry.workspaceRoot }));
+      // context.server has no putIfAbsent: the first conversation of the engine creates the map
+      if (store.get(CONVERSATION_MODELS_KEY) == null) {
+        store.set(CONVERSATION_MODELS_KEY, new ConcurrentHashMap());
+      }
+      var models = store.get(CONVERSATION_MODELS_KEY);
+      var at = now();
+      var kept = models.entrySet().iterator();
+      var oldest = null;
+      while (kept.hasNext()) {
+        var item = kept.next();
+        var known = null;
+        try { known = JSON.parse(String(item.getValue())); } catch (_unreadable) {}
+        if (!known || !(at - Number(known.at) < CONVERSATION_MODEL_KEEP_MS)) {
+          kept.remove();
+        } else if (String(item.getKey()) !== id && (oldest === null || Number(known.at) < oldest.at)) {
+          oldest = { key: item.getKey(), at: Number(known.at) };
+        }
+      }
+      if (oldest !== null && models.size() >= CONVERSATION_MODELS_MAX && models.get(id) == null) {
+        models.remove(oldest.key);
+      }
+      models.put(id, JSON.stringify({ v: 1, at: at, model: record.model, visionModel: record.visionModel }));
+      return true;
+    } catch (_ignoreConversationModel) {
+      return false;
+    }
   }
 
   function vibeRuntimeCatalogNeedsRestart(entry, requestedModel) {
@@ -13086,6 +13163,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     entry.providerSettings = settings;
     entry.model = settings.defaultModel || entry.model || "";
     entry.reasoningEffort = providerDefaultReasoning(settings) || entry.reasoningEffort || "";
+    // the MCP's verifier and image-describe follow the model chosen now (publishConversationVisionModel)
+    publishConversationVisionModel(entry);
     writePersistentProviderSettingsCache(entry.workspaceRoot || "", [settings]);
     return settings;
   }
