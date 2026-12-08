@@ -158,7 +158,12 @@ test('with no project, the yaml grants skip the Tigo libraries and the Mobile Bu
     // the browser proof of a CLI conversation: the Playwright names and call shapes of Vibe, and c8o view in the foreground
     assert.match(section, /In `run_typescript`, call the Playwright tools by their exact names, without any tool search/);
     assert.match(section, /`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`/);
-    assert.doesNotMatch(vibeEditProfileSection('yaml', editProfileProjects(none), false, '/ws'), /tools\.mcp_playwright/);
+    // the yaml profile with the MCP tools: the same Playwright rule for a call of its own (its proofs go to browser-verify),
+    // and no c8o (its view rule stays the c8o profile's)
+    const mcpSection = vibeEditProfileSection('yaml', editProfileProjects(none), false, '/ws');
+    assert.ok(mcpSection.includes('- When you call Playwright yourself rather than through `browser-verify`, in `run_typescript`, call the Playwright tools by their exact names, without any tool search'), mcpSection);
+    assert.ok(mcpSection.includes(VIBE_PLAYWRIGHT_TOOLS_RULE.replace(/^- In /, '')), mcpSection);
+    assert.doesNotMatch(mcpSection, /`c8o (view|sync|run|lint)/);
     // with a project of the conversation, the section names it as before
     assert.match(vibeEditProfileSection('yaml', editProfileProjects(studio()), true, ''), /of the project \(`SalesPipeline`: `\/ws\/SalesPipeline`\)/);
   } finally {

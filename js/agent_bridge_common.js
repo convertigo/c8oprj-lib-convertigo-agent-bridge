@@ -1223,6 +1223,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of the project (" + where + ") and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
         "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
         "- After a change: `project-reload(project)` and read its `errors`; then check with `project-lint`, `requestable-execute`, `mobile-builder-build` or `mobile-builder-open`, and `browser-verify` as the task needs.",
+        // the browser proofs go to browser-verify (the AGENTS.md of lib_ConvertigoMCP): the rule is for a call of its own
+        VIBE_PLAYWRIGHT_TOOLS_RULE.replace(/^- In /, "- When you call Playwright yourself rather than through `browser-verify`, in "),
         ""
       );
     } else if (profile === "html") {
