@@ -12,6 +12,11 @@
 //   browser_pdf_save) is saved in that folder, the temporary folder of the conversation, and not in the working
 //   directory of the agent, which Playwright MCP resolves it against (Tigo test of 30/11: radialclock-date.png at the
 //   root of the Studio plugin folder). An absolute name, or one already in that folder, is left alone.
+// - a tool error that reads `_page` of undefined: the server asked the browser of the Studio viewer for a new page
+//   (Target.createTarget), which the embedded browser does not hand back. It does so for a new tab, and for any tool
+//   when the viewer has no page: a project reload restarts the app viewer and closes its page for a few seconds
+//   (e6-A-cli of 07/12: c8o sync, then the browser 5 s later; the page was back 24 s after the reload). The error then
+//   says what to do; the original stays below it.
 // stderr, the exit code and the signals of the real server are kept. Node built-ins only.
 "use strict";
 
@@ -24,6 +29,10 @@ const MAX_WAIT_SECONDS = 30;
 const MILLISECONDS_FROM = 100;
 const TIME_NOTE = "In seconds, not milliseconds: at most " + MAX_WAIT_SECONDS + ", e.g. 2 for two seconds (not 2000).";
 const CAPTURE_TOOLS = ["browser_take_screenshot", "browser_pdf_save"];
+const NO_PAGE = "reading '_page'";
+const NO_PAGE_NOTE = "The browser of the Studio viewer cannot open a new tab: use the viewer's own page (the current tab). "
+  + "If it has none (the viewer is closed, or restarting after a project reload), open the viewer again and wait until "
+  + "it is ready (c8o view, or the tool that opens the viewer), then call this tool again.";
 
 // `name` is `tool` or one of its namespaced names: mcp__playwright__browser_wait_for, playwright_browser_wait_for,
 // playwright.browser_wait_for...
@@ -146,8 +155,31 @@ function guardResponse(message) {
   return changed;
 }
 
+// A tool error that reads `_page` of undefined: its text says first what to do, the original follows. A text in JSON
+// (the `json` meta of a call) and an answer that is not an error (a page that shows the words) are left alone.
+function guardNoPage(message) {
+  if (!message || typeof message !== "object" || Object.prototype.hasOwnProperty.call(message, "method")) {
+    return false;
+  }
+  const result = message.result;
+  if (!result || result.isError !== true || !Array.isArray(result.content)) {
+    return false;
+  }
+  let changed = false;
+  for (const part of result.content) {
+    const text = part && part.type === "text" && typeof part.text === "string" ? part.text : "";
+    if (text.indexOf(NO_PAGE) < 0 || text.indexOf(NO_PAGE_NOTE) >= 0 || /^\s*[{[]/.test(text)) {
+      continue;
+    }
+    const header = /^### Error\r?\n/.exec(text);
+    part.text = header ? header[0] + NO_PAGE_NOTE + "\n" + text.slice(header[0].length) : NO_PAGE_NOTE + "\n" + text;
+    changed = true;
+  }
+  return changed;
+}
+
 // One line of the stream, rewritten by `guard` when it changes a message (a JSON-RPC batch counts as one), else
-// returned byte for byte. `needle` is a cheap pre-check: most lines (snapshots, screenshots) are never parsed.
+// returned byte for byte. `needles` are a cheap pre-check: most lines (snapshots, screenshots) are never parsed.
 function rewriteLine(line, needles, guard) {
   if (![].concat(needles).some((needle) => line.indexOf(needle) >= 0)) {
     return line;
@@ -173,7 +205,10 @@ function rewriteClientLine(line, filesDir, cwd) {
 }
 
 function rewriteServerLine(line) {
-  return rewriteLine(line, WAIT_TOOL, guardResponse);
+  return rewriteLine(line, [WAIT_TOOL, NO_PAGE], (message) => {
+    const time = guardResponse(message);
+    return guardNoPage(message) || time;
+  });
 }
 
 // Forwards `source` to `target` line by line through `rewrite`, with backpressure. A last line without its newline is
@@ -268,7 +303,7 @@ function main(argv) {
 
 const FORWARDED_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"];
 
-module.exports = { isWaitTool, isCaptureTool, captureTarget, waitSeconds, rewriteClientLine, rewriteServerLine, TIME_NOTE };
+module.exports = { isWaitTool, isCaptureTool, captureTarget, waitSeconds, rewriteClientLine, rewriteServerLine, TIME_NOTE, NO_PAGE_NOTE };
 
 if (require.main === module) {
   main(process.argv.slice(2));

@@ -170,8 +170,8 @@ responseTimeout: 900
   comment: Compatibility alias for playwrightMcpPackage. Defaults to @playwright/mcp.
   description: Compatibility alias for playwrightMcpPackage. Defaults to @playwright/mcp.
 ↓playwrightVersion [variables.RequestableVariable-1782726369110]: 
-  comment: Compatibility alias for playwrightMcpVersion. Defaults to latest.
-  description: Compatibility alias for playwrightMcpVersion. Defaults to latest.
+  comment: Compatibility alias for playwrightMcpVersion. Defaults to 0.0.86.
+  description: Compatibility alias for playwrightMcpVersion. Defaults to 0.0.86.
 ↓forcePlaywrightInstall [variables.RequestableVariable-1782726369138]: 
   comment: When true, reinstall Playwright MCP even when it is already found.
   description: When true, reinstall Playwright MCP even when it is already found.
@@ -184,8 +184,8 @@ responseTimeout: 900
   comment: Optional npm package name for Playwright MCP. Defaults to @playwright/mcp.
   description: Optional npm package name for Playwright MCP. Defaults to @playwright/mcp.
 ↓playwrightMcpVersion [variables.RequestableVariable-1782731001205]: 
-  comment: Optional npm package version for Playwright MCP. Defaults to latest.
-  description: Optional npm package version for Playwright MCP. Defaults to latest.
+  comment: Optional npm package version for Playwright MCP. Defaults to 0.0.86, the version the browser rule is checked against.
+  description: Optional npm package version for Playwright MCP. Defaults to 0.0.86, the version the browser rule is checked against.
 ↓browserDebugUrl [variables.RequestableVariable-1782731001238]: 
   comment: Optional CDP HTTP endpoint for the visible Studio/JxBrowser viewer.
   description: Optional CDP HTTP endpoint for the visible Studio/JxBrowser viewer.

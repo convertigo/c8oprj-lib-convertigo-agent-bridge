@@ -111,6 +111,67 @@ test('yaml lets the file tools write the project YAML and js only; html the gene
   ]);
 });
 
+test('with no project, the yaml grants skip the Tigo libraries and the Mobile Builder templates; c8o adds every project folder of the workspace', () => {
+  // 04/12 (passage e4-A-cli): the template folder of the Mobile Builder, loaded like a project, was the only project
+  // granted and named in AGENTS.md; the agent wrote its app there, and the project c8o import created was not writable
+  const saved = global.Packages;
+  const savedDir = projectDirectoryByName;
+  const names = ['SalesPipeline', 'lib_ConvertigoMCP', 'mobilebuilder_tpl_8_4_0_ngx_legacy', 'Other'];
+  global.Packages = { com: { twinsoft: { convertigo: { engine: { Engine: { theApp: { databaseObjectsManager: {
+    getAllProjectNamesList: () => ({ size: () => names.length, get: (i) => names[i] }) } } } } } } } };
+  projectDirectoryByName = (name) => ({ path: '/ws/' + name });
+  try {
+    const none = studio({ projectId: '' });
+    assert.deepEqual(editProfileProjects(none).map((p) => p.name), ['SalesPipeline', 'Other']);
+    assert.deepEqual(vibeEditProfileGrants(none, 'yaml', true), [
+      'vibe-path:exact:/ws/SalesPipeline/c8oProject.yaml',
+      'vibe-path:directory_recursive:/ws/SalesPipeline/_c8oProject',
+      'vibe-path:directory_recursive:/ws/SalesPipeline/js',
+      'vibe-path:exact:/ws/Other/c8oProject.yaml',
+      'vibe-path:directory_recursive:/ws/Other/_c8oProject',
+      'vibe-path:directory_recursive:/ws/Other/js',
+      '/ws/*/c8oProject.yaml',
+      '/ws/*/_c8oProject/*', '/ws/*/_c8oProject/*/*', '/ws/*/_c8oProject/*/*/*',
+      '/ws/*/js/*', '/ws/*/js/*/*', '/ws/*/js/*/*/*',
+      'vibe-path:directory_recursive:/ws/.agent-tmp'
+    ]);
+    // in a Studio the workspace root is the Studio's folder under .metadata: the globs follow the projects folder of
+    // the engine, where c8o import creates the project (07/12), and the temporary folder stays under the workspace root
+    const savedProjects = engineProjectsPath;
+    engineProjectsPath = () => '/eclipse';
+    try {
+      const grants = vibeEditProfileGrants(none, 'yaml', true);
+      assert.ok(grants.includes('/eclipse/*/c8oProject.yaml') && grants.includes('/eclipse/*/_c8oProject/*/*/*'), grants.join(' '));
+      assert.ok(!grants.some((g) => g.startsWith('/ws/*')));
+      assert.equal(grants[grants.length - 1], 'vibe-path:directory_recursive:/ws/.agent-tmp');
+    } finally {
+      engineProjectsPath = savedProjects;
+    }
+    // the MCP arm of the profile, or a conversation with a project: no glob
+    assert.ok(!vibeEditProfileGrants(none, 'yaml', false).some((g) => g.includes('*')));
+    assert.ok(!vibeEditProfileGrants(studio(), 'yaml', true).some((g) => g.includes('*')));
+    // what AGENTS.md says: where to write, and sync alone after a change
+    const section = vibeEditProfileSection('yaml', editProfileProjects(none), true, '/ws');
+    assert.ok(section.includes('of a project folder of the workspace (`/ws/<Project>`: the one `c8o import` creates, or `SalesPipeline`: `/ws/SalesPipeline`; `Other`: `/ws/Other`; never `lib_*` nor `mobilebuilder_tpl_*`)'), section);
+    assert.match(section, /After a change: `c8o sync` in the project folder \(it checks the files first/);
+    assert.doesNotMatch(section, /c8o check/);
+    // the browser proof of a CLI conversation: c8o view in the foreground; the Playwright rule is the home's own line
+    // (vibeStudioPlaywrightRule, at the end of what _setupVibe wrote), never repeated by the profile
+    assert.match(section, /`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`/);
+    assert.doesNotMatch(section, /tools\.mcp_playwright/);
+    // the yaml profile with the MCP tools: no Playwright rule of its own either, and no c8o (its view rule stays the c8o
+    // profile's)
+    const mcpSection = vibeEditProfileSection('yaml', editProfileProjects(none), false, '/ws');
+    assert.doesNotMatch(mcpSection, /tools\.mcp_playwright/);
+    assert.doesNotMatch(mcpSection, /`c8o (view|sync|run|lint)/);
+    // with a project of the conversation, the section names it as before
+    assert.match(vibeEditProfileSection('yaml', editProfileProjects(studio()), true, ''), /of the project \(`SalesPipeline`: `\/ws\/SalesPipeline`\)/);
+  } finally {
+    global.Packages = saved;
+    projectDirectoryByName = savedDir;
+  }
+});
+
 test('the file tool tables of a profile replace the Studio ones, idempotently, and go back without it', () => {
   const grants = vibeEditProfileGrants(studio(), 'yaml');
   const yaml = mergeVibeEditProfileConfig(SETUP_VIBE_CONFIG, 'yaml', grants);
@@ -165,7 +226,8 @@ test('the instructions of a profile are a section of AGENTS.md, before the compa
 
 test('the Studio home is set up with the profile after _setupVibe and the Flow pack, and the start sequences pass it', () => {
   const common = fs.readFileSync(path.join(root, 'js/agent_bridge_common.js'), 'utf8');
-  assert.match(common, /studioReport = syncVibeFlowPack\(options, new File\(home\), studioMcpEndpoint, studioReport\);\n\s+\/\/ [^\n]+\n\s+return syncVibeEditProfile\(options, new File\(home\), studioReport\);/);
+  // the Legacy c8o of a yaml conversation (legacyCliMode) between them: its section is the profile's
+  assert.match(common, /studioReport = syncVibeFlowPack\(options, new File\(home\), studioMcpEndpoint, studioReport\);\n\s+\/\/ [^\n]+\n\s+studioReport = syncVibeLegacyCli\(options, new File\(home\), studioMcpEndpoint, studioReport\);\n\s+\/\/ [^\n]+\n\s+return syncVibeBashShell\(options, new File\(home\), syncVibeEditProfile\(options, new File\(home\), studioReport\)\);/);
   const vibe = fs.readFileSync(path.join(root, 'js/agent_bridge_vibe.js'), 'utf8');
   assert.match(vibe, /editProfile: options\.editProfile,/);
   assert.match(vibe, /intentFields\.editProfile = conversationEditProfile\(options\);/);

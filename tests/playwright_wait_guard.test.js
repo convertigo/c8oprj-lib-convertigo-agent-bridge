@@ -71,6 +71,39 @@ test("tools/list: the time of browser_wait_for says seconds, at most 30, e.g. 2 
   assert.equal(guard.rewriteServerLine(request), request);
 });
 
+// --- A new page the Studio viewer's browser does not hand back: a new tab, or any browser tool while a project reload
+// restarts the app viewer and its page is gone for a few seconds, fails on `_page` of undefined (e6-A-cli of 07/12).
+// The error says what to do first ---
+
+test("no new page from the viewer's browser: the error says to use its page or open the viewer again, the original stays; anything else is untouched", () => {
+  const original = "TypeError: browserBackend.callTool: Cannot read properties of undefined (reading '_page')";
+  const failure = (text, isError = true, id = 11) => JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+  const rewritten = guard.rewriteServerLine(failure("### Error\n" + original));
+  const answer = JSON.parse(rewritten);
+  assert.equal(answer.id, 11);
+  assert.equal(answer.result.isError, true);
+  assert.equal(answer.result.content[0].text, "### Error\n" + guard.NO_PAGE_NOTE + "\n" + original);
+  assert.match(guard.NO_PAGE_NOTE, /cannot open a new tab.*viewer's own page.*project reload.*c8o view.*call this tool again/);
+  assert.equal(guard.rewriteServerLine(rewritten), rewritten, "said once");
+  // without the header of Playwright MCP, the note comes first all the same
+  assert.equal(JSON.parse(guard.rewriteServerLine(failure(original))).result.content[0].text, guard.NO_PAGE_NOTE + "\n" + original);
+  // a page or a snapshot that shows the words, a text in JSON, another error: byte for byte
+  for (const line of [
+    failure("- generic: Cannot read properties of undefined (reading '_page')", false),
+    JSON.stringify({ jsonrpc: "2.0", id: 12, result: { content: [{ type: "text", text: "reading '_page'" }] } }),
+    failure(JSON.stringify({ isError: true, error: original })),
+    failure("### Error\nTimeoutError: page.goto: Timeout 60000ms exceeded."),
+    JSON.stringify({ jsonrpc: "2.0", id: 13, method: "notifications/message", params: { data: original }, result: { isError: true, content: [{ type: "text", text: original }] } })
+  ]) {
+    assert.equal(guard.rewriteServerLine(line), line, line.slice(0, 80));
+  }
+  // in a batch, beside a tools/list answer
+  const batch = JSON.parse(guard.rewriteServerLine("[" + failure("### Error\n" + original, true, 14) + ","
+    + JSON.stringify({ jsonrpc: "2.0", id: 15, result: { tools: [{ name: "browser_wait_for", inputSchema: { type: "object", properties: { time: { type: "number" } } } }] } }) + "]"));
+  assert.match(batch[0].result.content[0].text, /^### Error\nThe browser of the Studio viewer cannot open a new tab/);
+  assert.equal(batch[1].result.tools[0].inputSchema.properties.time.description, guard.TIME_NOTE);
+});
+
 const FAKE_SERVER = `
 process.stdin.setEncoding("utf8");
 let buf = "";

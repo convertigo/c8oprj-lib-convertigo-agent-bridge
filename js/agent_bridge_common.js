@@ -1020,7 +1020,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // The projects whose files the profile lets the file tools write: the conversation's project, or every loaded project
-  // but the Tigo libraries when the conversation has none. [{name, dir}]
+  // but the Tigo libraries and the Mobile Builder templates (mobilebuilder_tpl_*, loaded like projects, never one to
+  // edit) when the conversation has none. [{name, dir}]
   function editProfileProjects(options) {
     var named = resolveProjectIdOption(options || {});
     var names = [];
@@ -1031,7 +1032,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         var list = Packages.com.twinsoft.convertigo.engine.Engine.theApp.databaseObjectsManager.getAllProjectNamesList();
         for (var i = 0; list !== null && i < list.size(); i++) {
           var name = String(list.get(i));
-          if (!/^(lib_ConvertigoAgentBridge|lib_ConvertigoAssistant|lib_ConvertigoMCP)$/.test(name)) {
+          if (!/^(lib_ConvertigoAgentBridge|lib_ConvertigoAssistant|lib_ConvertigoMCP)$/.test(name) && !/^mobilebuilder_tpl_/.test(name)) {
             names.push(name);
           }
         }
@@ -1052,7 +1053,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // What write_file and edit may write in this profile (Vibe path grants, every other path refused), [] for none.
-  function vibeEditProfileGrants(options, profile) {
+  // cli: the c8o command of the yaml profile, which creates projects (c8o import): with no project in the conversation,
+  // the project files of any folder of the workspace too, by Vibe path globs (absolute, one glob per depth: a `*` does
+  // not cross a folder, and the files of a project lie 1 to 3 levels under _c8oProject or js).
+  function vibeEditProfileGrants(options, profile, cli) {
     var grants = [];
     var projects = editProfileProjects(options);
     for (var i = 0; i < projects.length; i++) {
@@ -1066,10 +1070,30 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       }
     }
     var workspaceRoot = trim(resolveWorkspaceRoot(options || {}));
+    var projectsRoot = profile === "yaml" && cli === true && !resolveProjectIdOption(options || {}).length ? cliProjectsRoot(options) : "";
+    if (projectsRoot.length) {
+      var anyProject = childPath(projectsRoot, "*");
+      grants.push(childPath(anyProject, "c8oProject.yaml"));
+      var folders = ["_c8oProject", "js"];
+      for (var f = 0; f < folders.length; f++) {
+        var glob = childPath(anyProject, folders[f]);
+        for (var depth = 1; depth <= 3; depth++) {
+          glob = childPath(glob, "*");
+          grants.push(glob);
+        }
+      }
+    }
     if (workspaceRoot.length) {
       grants.push(vibePathGrant("directory_recursive", childPath(workspaceRoot, AGENT_TEMP_DIR_NAME)));
     }
     return grants;
+  }
+
+  // The folder of the projects a c8o conversation creates (c8o import) and works in: the projects folder of the engine
+  // (the Eclipse workspace of a Studio, the cwd agentWorkingDirectory gives), never the Studio's own folder under
+  // .metadata that resolveWorkspaceRoot answers in a Studio (07/12: the globs and AGENTS.md named that folder)
+  function cliProjectsRoot(options) {
+    return engineProjectsPath() || trim(resolveWorkspaceRoot(options || {}));
   }
 
   function vibeEditProfileProjectKey(options) {
@@ -1165,14 +1189,31 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return kept.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "\n\n") + added.join("\n").replace(/\n*$/, "\n");
   }
 
-  function vibeEditProfileSection(profile, projects) {
+  // cli: the yaml profile with the Legacy c8o (legacyCliMode), whose section replaces the MCP tools by c8o.
+  function vibeEditProfileSection(profile, projects, cli, workspaceRoot) {
     var folders = [];
     for (var i = 0; i < projects.length; i++) {
       folders.push("`" + projects[i].name + "`: `" + projects[i].dir + "`");
     }
     var where = folders.length ? folders.join("; ") : "none loaded";
     var lines = [VIBE_EDIT_PROFILE_HEADING, ""];
-    if (profile === "yaml") {
+    if (profile === "yaml" && cli === true) {
+      // with no project, c8o import creates it: any project folder of the workspace (the grants of vibeEditProfileGrants)
+      var cliWhere = trim(workspaceRoot).length
+        ? "a project folder of the workspace (`" + trim(workspaceRoot) + "/<Project>`: the one `c8o import` creates" + (folders.length ? ", or " + folders.join("; ") : "") + "; never `lib_*` nor `mobilebuilder_tpl_*`)"
+        : "the project (" + where + ")";
+      lines.push(
+        "This conversation runs in the `yaml` edit profile with the `c8o` command: you change Convertigo projects by editing their files, then `c8o sync`. Use the `" + LEGACY_CLI_SKILL_SLUG + "` skill (`c8o help`). It overrides, in this conversation only, every rule above about the `Convertigo` MCP server, its tools or another skill, and every rule that forbids editing project YAML.",
+        "",
+        "- The `Convertigo` MCP tools are not offered here. The reading and testing ones are `c8o` commands (`c8o tools` lists them, `c8o <tool> key=value` calls one); no tool changes a project but `c8o import` (a marketplace template or library). Do not look for a way round.",
+        "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
+        "- The rules of the files are in the skill: read it before any change, then the files you change; open a guide drawer only when the skill points to it.",
+        "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of " + cliWhere + " and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
+        "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
+        "- After a change: `c8o sync` in the project folder (it checks the files first, and loads nothing while one is wrong) and read every line of its answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs (`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`, and do not `sleep` after it). No sub-agent in this conversation.",
+        ""
+      );
+    } else if (profile === "yaml") {
       lines.push(
         "This conversation runs in the `yaml` edit profile: you change Convertigo projects by editing their YAML files, not through the MCP edit tools. It overrides, in this conversation only, every rule above or in the skill that sends a change through `databaseobject-tree-apply`, the generators or `project-save`, or that forbids editing project YAML.",
         "",
@@ -1221,11 +1262,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return report;
     }
     var profile = conversationEditProfile(options);
+    var cli = profile === "yaml" && legacyCliMode("vibe", resolveMcpEndpoint(options), options);
     try {
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
         var config = String(readTextFile(configFile));
-        var merged = mergeVibeEditProfileConfig(config, profile, profile.length ? vibeEditProfileGrants(options, profile) : []);
+        var merged = mergeVibeEditProfileConfig(config, profile, profile.length ? vibeEditProfileGrants(options, profile, cli) : []);
         if (merged !== config.replace(/\r\n?/g, "\n")) {
           writeTextFile(configFile, merged);
           report.generated.push("config.toml (edit profile " + (profile || "mcp") + ")");
@@ -1234,7 +1276,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var agentsFile = new File(vibeHome, "AGENTS.md");
       if (agentsFile.isFile()) {
         var agents = String(readTextFile(agentsFile));
-        var mergedAgents = mergeVibeEditProfileAgents(agents, profile.length ? vibeEditProfileSection(profile, editProfileProjects(options)) : "");
+        var cliRoot = cli && !resolveProjectIdOption(options || {}).length ? cliProjectsRoot(options) : "";
+        var mergedAgents = mergeVibeEditProfileAgents(agents, profile.length ? vibeEditProfileSection(profile, editProfileProjects(options), cli, cliRoot) : "");
         if (mergedAgents !== agents.replace(/\r\n?/g, "\n")) {
           writeTextFile(agentsFile, mergedAgents);
           report.generated.push("AGENTS.md (edit profile " + (profile || "mcp") + ")");
@@ -1257,8 +1300,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       }
       // the edit profile of the conversation (conversationEditProfile) and the projects its file tools write
       var editProfile = conversationEditProfile(options);
+      // the Legacy c8o (legacyCliMode) hides the Convertigo tools: getting or leaving it writes the home again
       return editProfile.length
         ? "studio-edit-" + editProfile + "-" + VIBE_EDIT_PROFILE_POLICY_REVISION + ":" + vibeEditProfileProjectKey(options)
+          + (editProfile === "yaml" && legacyCliMode("vibe", resolveMcpEndpoint(options), options) ? ":c8o-" + LEGACY_CLI_REVISION : "")
         : "";
     }
     var info = engineNoCodeToolInfo();
@@ -4092,6 +4137,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     ""
   ].join("\n");
 
+  // A Studio home has the Playwright rule once, as the last line of the AGENTS.md of lib_ConvertigoMCP._setupVibe,
+  // whose recent versions write this same line: the sections the Bridge adds on top of it (edit profile, c8o of Flow or
+  // Low Code) do not repeat it. Its lead-in suits every profile, with or without browser-verify and the verifier
+  // sub-agent. An older lib_ConvertigoMCP did not write it: the line is added at the end of what it wrote.
+  function vibeStudioPlaywrightRule() {
+    return VIBE_PLAYWRIGHT_TOOLS_RULE.replace(/^- In /, "- When this home has the `playwright` MCP server and you call Playwright yourself, in ");
+  }
+
+  function ensureVibeStudioPlaywrightRule(vibeHome) {
+    var agentsFile = new File(vibeHome, "AGENTS.md");
+    if (!agentsFile.isFile()) {
+      return "missing";
+    }
+    var text = String(readTextFile(agentsFile));
+    if (text.indexOf("`tools.mcp_playwright.browser_navigate(") !== -1) {
+      return "unchanged";
+    }
+    writeTextFile(agentsFile, text.replace(/\s+$/, "") + "\n" + vibeStudioPlaywrightRule() + "\n");
+    return "updated";
+  }
+
   function appendVibeCompactionRules(vibeHome) {
     var agentsFile = new File(vibeHome, "AGENTS.md");
     if (!agentsFile.isFile()) {
@@ -4253,6 +4319,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         }
       }
       if (!boolValue(options && options.dryRun, false)) {
+        report.playwrightRuleStatus = ensureVibeStudioPlaywrightRule(new File(report.resolvedVibeHome));
+        if (report.playwrightRuleStatus === "updated") {
+          report.generated.push("AGENTS.md (Playwright rule)");
+        }
         report.compactionRulesStatus = appendVibeCompactionRules(new File(report.resolvedVibeHome));
         if (report.compactionRulesStatus === "updated") {
           report.generated.push("AGENTS.md (" + VIBE_COMPACTION_RULES_HEADING.replace(/^#+\s*/, "") + ")");
@@ -4591,7 +4661,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   // The environment of an agent process whose home has c8o (C8O_CONFIG, bin first on the PATH); unchanged otherwise.
   function applyFlowCliEnvironment(env, home, provider, endpoint, options) {
-    if (!trim(home).length || !flowCliMode(provider, endpoint, options)) {
+    if (!trim(home).length || (!flowCliMode(provider, endpoint, options) && !legacyCliMode(provider, endpoint, options))) {
       return env;
     }
     var config = new File(trim(home), FLOW_CLI_CONFIG_FILE);
@@ -4599,6 +4669,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return env;
     }
     env.C8O_CONFIG = filePath(config);
+    // c8o reads these before its configuration: an inherited one would send the token of this conversation to another
+    // engine. Empty, c8o reads c8o.json (both clients take an empty variable for none).
+    var overrides = ["C8O_URL", "C8O_APP_URL", "C8O_BROWSER_URL", "C8O_HEADERS", "C8O_PROJECT", "C8O_TOKEN_FILE"];
+    for (var o = 0; o < overrides.length; o++) {
+      env[overrides[o]] = "";
+    }
     env.PATH = filePath(new File(trim(home), "bin")) + String(File.pathSeparator) + (trim(env.PATH) || String(System.getenv("PATH") || ""));
     return env;
   }
@@ -4613,8 +4689,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
-      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`).",
-      VIBE_PLAYWRIGHT_TOOLS_RULE
+      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`)."
     ].join("\n");
   }
 
@@ -4633,8 +4708,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
-      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect.",
-      VIBE_PLAYWRIGHT_TOOLS_RULE
+      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect."
     ].join("\n");
   }
 
@@ -4719,6 +4793,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     var enabled = flowCliMode("vibe", mcpEndpoint, options);
     var flowConversation = enabled && normalizeSkillProfile(options) === "flow";
+    // the Legacy c8o of a yaml conversation (legacyCliMode) has the same c8o.json and launchers, and hides the same tools
+    var legacy = !enabled && legacyCliMode("vibe", mcpEndpoint, options);
     try {
       var bin = new File(vibeHome, "bin");
       var files = [new File(vibeHome, FLOW_CLI_CONFIG_FILE), new File(bin, "c8o"), new File(bin, "c8o.cmd")];
@@ -4740,7 +4816,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         (skill.status === "unchanged" ? report.reused : report.copied).push("skills/" + FLOW_CLI_SKILL_SLUG + "/SKILL.md");
       } else {
         var removed = [], errors = [];
-        for (var j = 0; j < files.length; j++) {
+        for (var j = 0; !legacy && j < files.length; j++) {
           if (files[j].isFile() && !files[j]["delete"]()) {
             errors.push(filePath(files[j]));
           }
@@ -4751,12 +4827,16 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         if (errors.length) {
           throw new Error("Unable to remove the c8o files: " + JSON.stringify(errors));
         }
+        // the folder of the launchers, once empty: File.delete leaves a folder that still holds a file
+        if (!legacy && bin.isDirectory()) {
+          bin["delete"]();
+        }
       }
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
         var config = String(readTextFile(configFile));
         var mergedConfig = mergeVibeFlowCliHiddenTools(mergeVibeFlowCliSkills(config, enabled, flowConversation,
-          new File(new File(vibeHome, "skills"), VIBE_LEGACY_SKILL_SLUG).isDirectory()), flowConversation);
+          new File(new File(vibeHome, "skills"), VIBE_LEGACY_SKILL_SLUG).isDirectory()), flowConversation || legacy);
         if (mergedConfig !== config.replace(/\r\n?/g, "\n")) {
           writeTextFile(configFile, mergedConfig);
           report.generated.push("config.toml (" + (enabled ? "c8o skill" : "c8o skill removed") + ")");
@@ -4777,6 +4857,229 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       report.flowCli = false;
       report.error = String(e);
       report.message = "Unable to install the c8o command in the Vibe home";
+    }
+    return report;
+  }
+
+  // Legacy Convertigo by c8o (lib_ConvertigoMCP cli/c8o.mjs) instead of the `Convertigo` MCP tools, in a Studio
+  // conversation of the yaml edit profile: the agent edits the project's files, then `c8o check`, `c8o sync`, `c8o run`,
+  // `c8o view`. The profile is required: it gives the file tools their paths, and the MCP its header (c8o sends it too)
+  // that refuses the tools that change a project. The `Convertigo` server stays declared (the home, its reuse, the probe
+  // of each turn) with its tools hidden from the model (VIBE_FLOW_CLI_HIDDEN_TOOLS); c8o calls the same endpoint with the
+  // token of the process. A profile takes the Flow c8o away (flowCliMode), so the two never share a home, only the paths
+  // of c8o.json and bin/c8o. A server keeps the MCP tools for every yaml conversation: -Dconvertigo.agent.legacyCli=false
+  var LEGACY_CLI_REVISION = "v1";
+  var LEGACY_CLI_SKILL_SLUG = "convertigo-legacy-cli";
+  var LEGACY_CLI_SKILL_URI = "convertigo://skills/convertigo-legacy-cli";
+  var LEGACY_CLI_MINIMUM_VERSION = "0.1.0";
+
+  // cli/c8o.mjs of the loaded lib_ConvertigoMCP, or null when it is missing or older than LEGACY_CLI_MINIMUM_VERSION.
+  function legacyCliScript() {
+    var projectDir = projectDirectoryByName("lib_ConvertigoMCP");
+    if (projectDir === null) {
+      return null;
+    }
+    var script = new File(new File(projectDir, "cli"), "c8o.mjs");
+    if (!script.isFile()) {
+      return null;
+    }
+    var version = /^const VERSION = "([0-9][0-9.]*)"/m.exec(String(readTextFile(script)).substring(0, 4096));
+    return version !== null && versionAtLeast(version[1], LEGACY_CLI_MINIMUM_VERSION) ? script : null;
+  }
+
+  // Legacy by c8o for this conversation of `provider` (see above).
+  function legacyCliMode(provider, endpoint, options) {
+    options = options || {};
+    if (FLOW_CLI_PROVIDERS[trim(provider).toLowerCase()] !== true) {
+      return false;
+    }
+    if (trim(System.getProperty("convertigo.agent.legacyCli")).toLowerCase() === "false") {
+      return false;
+    }
+    if (conversationEditProfile(options) !== "yaml" || studioReadOnly(options)) {
+      return false;
+    }
+    if (!usesProtectedConvertigoMcp(vibeLegacyMcpEndpoint(endpoint), options)) {
+      return false;
+    }
+    try {
+      return legacyCliScript() !== null && flowCliNode(options).length > 0;
+    } catch (_noLegacyCli) {
+      return false;
+    }
+  }
+
+  // c8o.json of the Legacy c8o: the Convertigo MCP endpoint (without a query), the headers of the conversation's server.
+  function legacyCliConfig(endpoint, options) {
+    var headers = flowCliHeaders(options);
+    headers[EDIT_PROFILE_HEADER] = "yaml";
+    var config = { url: vibeLegacyMcpEndpoint(endpoint).replace(/[?#].*$/, ""), headers: headers };
+    var project = resolveProjectIdOption(options || {});
+    if (project.length) {
+      config.project = project;
+    }
+    return JSON.stringify(config, null, 2) + "\n";
+  }
+
+  // The skill as the MCP serves it (convertigo://skills/convertigo-legacy-cli, with the rules of the yaml-editing guide),
+  // found in the answer of its resources/read sequence whatever the nesting the XML round trip gives it.
+  function findLegacyCliSkillText(value, depth) {
+    if (value === null || typeof value === "undefined" || depth > 10) {
+      return null;
+    }
+    if (typeof value === "string") {
+      return /^---\s*\nname:\s*convertigo-legacy-cli\s*\n/.test(value.replace(/\r\n?/g, "\n")) ? value : null;
+    }
+    if (typeof value !== "object") {
+      return null;
+    }
+    for (var key in value) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        var found = findLegacyCliSkillText(value[key], depth + 1);
+        if (found !== null) {
+          return found;
+        }
+      }
+    }
+    return null;
+  }
+
+  function legacyCliSkillText() {
+    var text = findLegacyCliSkillText(callLocalSequence("lib_ConvertigoMCP", "mcp_resources_read", { uri: LEGACY_CLI_SKILL_URI }), 0);
+    if (text === null) {
+      throw new Error("Missing skill: " + LEGACY_CLI_SKILL_URI);
+    }
+    return text.replace(/\r\n?/g, "\n").replace(/\s+$/, "") + "\n";
+  }
+
+  // enabled_skills of config.toml with the Legacy c8o skill alone (the generalist skill teaches the MCP tools), or, when
+  // a home loses it, the generalist skill back if the home has it.
+  function mergeVibeLegacyCliSkills(text, enabled, legacySkill) {
+    var next = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    var skillsMatch = /^enabled_skills\s*=\s*\[([^\]]*)\]/m.exec(next);
+    if (skillsMatch === null) {
+      return next;
+    }
+    var current = tomlStringArrayValues(skillsMatch[1]);
+    var had = current.indexOf(LEGACY_CLI_SKILL_SLUG) >= 0;
+    var wanted = current.filter(function (slug) {
+      return slug !== LEGACY_CLI_SKILL_SLUG && !(enabled && (slug === VIBE_LEGACY_SKILL_SLUG || slug === FLOW_CLI_SKILL_SLUG));
+    });
+    if (enabled) {
+      wanted.push(LEGACY_CLI_SKILL_SLUG);
+    } else if (had && legacySkill === true && wanted.indexOf(VIBE_LEGACY_SKILL_SLUG) < 0) {
+      wanted.unshift(VIBE_LEGACY_SKILL_SLUG);
+    }
+    return wanted.join("\n") === current.join("\n") ? next
+      : next.substring(0, skillsMatch.index) + "enabled_skills = " + tomlArray(wanted) + next.substring(skillsMatch.index + skillsMatch[0].length);
+  }
+
+  // The Legacy c8o files of a home (legacyCliMode), or its skill taken away; after syncVibeFlowCli, which keeps the shared
+  // c8o.json and launchers for it. The instructions are the edit profile's section (syncVibeEditProfile).
+  function syncVibeLegacyCli(options, vibeHome, mcpEndpoint, report) {
+    options = options || {};
+    if (report.ok !== true || boolValue(options.dryRun, false)) {
+      return report;
+    }
+    var enabled = legacyCliMode("vibe", mcpEndpoint, options);
+    try {
+      var skillDir = new File(new File(vibeHome, "skills"), LEGACY_CLI_SKILL_SLUG);
+      if (enabled) {
+        var bin = new File(vibeHome, "bin");
+        var files = [new File(vibeHome, FLOW_CLI_CONFIG_FILE), new File(bin, "c8o"), new File(bin, "c8o.cmd")];
+        var script = filePath(legacyCliScript()), node = flowCliNode(options);
+        var contents = [legacyCliConfig(mcpEndpoint, options),
+          "#!/bin/sh\n# c8o of lib_ConvertigoMCP, written by the Convertigo agent bridge\nexec \"" + node + "\" \"" + script + "\" \"$@\"\n",
+          "@echo off\r\nrem c8o of lib_ConvertigoMCP, written by the Convertigo agent bridge\r\n\"" + node + "\" \"" + script + "\" %*\r\n"];
+        ensureDirectory(bin);
+        for (var i = 0; i < files.length; i++) {
+          var write = writeManagedTextFile(files[i], contents[i], false);
+          (write.status === "unchanged" ? report.reused : report.copied).push(String(files[i].getName()));
+        }
+        files[1].setExecutable(true, false);
+        var skill = writeManagedTextFile(new File(skillDir, "SKILL.md"), legacyCliSkillText(), false);
+        (skill.status === "unchanged" ? report.reused : report.copied).push("skills/" + LEGACY_CLI_SKILL_SLUG + "/SKILL.md");
+      } else if (skillDir.exists()) {
+        var removed = [], errors = [];
+        deleteDirectoryTree(skillDir, removed, errors);
+        if (errors.length) {
+          throw new Error("Unable to remove the c8o skill: " + JSON.stringify(errors));
+        }
+      }
+      var configFile = new File(vibeHome, "config.toml");
+      if (configFile.isFile()) {
+        var config = String(readTextFile(configFile));
+        var merged = mergeVibeLegacyCliSkills(config, enabled, new File(new File(vibeHome, "skills"), VIBE_LEGACY_SKILL_SLUG).isDirectory());
+        // syncVibeFlowCli, before, sets the hidden tools of a home without the Legacy c8o
+        merged = enabled ? mergeVibeFlowCliHiddenTools(merged, true) : merged;
+        if (merged !== config.replace(/\r\n?/g, "\n")) {
+          writeTextFile(configFile, merged);
+          report.generated.push("config.toml (" + (enabled ? "legacy c8o" : "legacy c8o removed") + ")");
+        }
+      }
+      report.legacyCli = enabled;
+    } catch (e) {
+      report.ok = false;
+      report.legacyCli = false;
+      report.error = String(e);
+      report.message = "Unable to install the legacy c8o command in the Vibe home";
+    }
+    return report;
+  }
+
+  // The shell of the Vibe `bash` tool in a Studio home. Without one, Vibe runs the first of zsh, bash and sh found on
+  // the PATH, and zsh, the macOS login shell, reads a word starting with `=` as a command path (its EQUALS option):
+  // `[ "$a" == "$b" ]` fails with « == not found ». Windows keeps the choice of Vibe.
+  var VIBE_BASH_SHELL = "/bin/bash";
+
+  function vibeBashShell() {
+    try {
+      return !isWindows() && new File(VIBE_BASH_SHELL).canExecute() === true ? VIBE_BASH_SHELL : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // config.toml with `shell` in its [tools.bash] table; a `shell` already there is kept. Without that table (both the
+  // Legacy setup and the Flow facade write it, with its permission) nothing is added: a table holding only the shell
+  // would stop them adding the permission, and another spelling of the table would be declared twice.
+  function mergeVibeBashShell(text, shell) {
+    var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    if (!trim(shell).length) {
+      return source;
+    }
+    var line = 'shell = "' + tomlString(shell) + '"';
+    var header = /^[ \t]*\[[ \t]*tools[ \t]*\.[ \t]*"?bash"?[ \t]*\][ \t]*(#.*)?$/m.exec(source);
+    if (header === null) {
+      return source;
+    }
+    var bodyAt = header.index + header[0].length;
+    var next = source.substring(bodyAt).search(/^[ \t]*\[/m);
+    var body = next < 0 ? source.substring(bodyAt) : source.substring(bodyAt, bodyAt + next);
+    if (/^[ \t]*"?shell"?[ \t]*=/m.test(body)) {
+      return source;
+    }
+    return source.substring(0, bodyAt) + "\n" + line + source.substring(bodyAt);
+  }
+
+  function syncVibeBashShell(options, vibeHome, report) {
+    if (report.ok !== true || boolValue(options && options.dryRun, false)) {
+      return report;
+    }
+    try {
+      var configFile = new File(vibeHome, "config.toml");
+      if (configFile.isFile()) {
+        var config = String(readTextFile(configFile));
+        var merged = mergeVibeBashShell(config, vibeBashShell());
+        if (merged !== config.replace(/\r\n?/g, "\n")) {
+          writeTextFile(configFile, merged);
+          report.generated.push("config.toml (bash shell)");
+        }
+      }
+    } catch (e) {
+      report.ok = false;
+      report.error = String(e);
+      report.message = "Unable to set the shell of the Vibe home";
     }
     return report;
   }
@@ -5376,7 +5679,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Vibe keeps the tools of its MCP servers behind search_tool_functions: each search is a model request of several
   // seconds, two of them before the first browser proof of a frontend (pulse, 01/12). Called from run_typescript by their
   // exact names, the Playwright tools need no search (as the rows of a No Code application, noCodeRowsRule).
-  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\" })`, use `tools.mcp_playwright.browser_click` and `tools.mcp_playwright.browser_type` with the snapshot ref in `target`, and `tools.mcp_playwright.browser_fill_form` for several fields.";
+  // the call shapes follow the tools/list of the Playwright MCP installed when this was written (0.0.86, tests/fixtures/playwright-mcp-0.0.86-tools.json):
+  // a guessed argument (`ref`, `elements`, a screenshot without `scale`) is refused by Vibe before the server sees it,
+  // and `run_typescript` runs no timer but a zero-delay one
+  var VIBE_PLAYWRIGHT_TOOLS_RULE = "- In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`, `tools.mcp_playwright.browser_snapshot({})`, `tools.mcp_playwright.browser_evaluate({ function: \"() => ...\" })`, `tools.mcp_playwright.browser_take_screenshot({ filename: \"<name>.png\", scale: \"css\" })`, `tools.mcp_playwright.browser_click({ element, target })` and `tools.mcp_playwright.browser_type({ element, target, text })` with the snapshot ref in `target` (never `ref`), `tools.mcp_playwright.browser_fill_form({ fields: [{ name, type: \"textbox\", target, value }] })` for several fields. `run_typescript` refuses `setTimeout` with a delay: to wait, call `tools.mcp_playwright.browser_wait_for({ text, time: 20 })` (`time`: the most seconds to wait, at most 30).";
 
   // The folder where an agent writes its temporary files (payloads, scripts, notes): one per conversation, under its
   // working directory, created by the Bridge when it starts the conversation's process (prepareAgentTempDir) and named
@@ -6416,6 +6722,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return port;
   }
 
+  // The Playwright MCP version a new install takes when the options name none: the one whose tools/list the browser rule
+  // was checked against (tests/fixtures/playwright-mcp-0.0.86-tools.json). Raise it together with that fixture and its
+  // test (tests/vibe_playwright_tool_names.test.js). An install already in place is reused as it is.
+  var PLAYWRIGHT_MCP_VERSION = "0.0.86";
+
   function codexPlaywrightMcpPackageSpec(options) {
     options = options || {};
     var name = trim(
@@ -6429,7 +6740,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       options.playwrightMcpVersion ||
       options.codexPlaywrightVersion ||
       options.playwrightVersion
-    ) || "latest";
+    ) || PLAYWRIGHT_MCP_VERSION;
     if (!version.length) {
       return name;
     }
@@ -6513,11 +6824,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // ({time: 2500}) and so waited 30 s at each call (71 waits, 35 min of a 95-min run). The Playwright MCP server of
   // every managed runtime (Codex, Vibe, the provider runtime) starts through node/playwright_guard.cjs, a stdio MCP
   // proxy copied to <agents>/guard/: `node <guard> -- <the command as before>`. It reads a time from 100 up as
-  // milliseconds, caps it at 30 s, and its tools/list answer says seconds. Without the shipped script or a node
+  // milliseconds, caps it at 30 s, its tools/list answer says seconds, and an error on a new page that the browser of
+  // the Studio viewer does not hand back says what to do first. Without the shipped script or a node
   // runtime, for a .cmd/.bat command on Windows (Node spawns those only through a shell), or with the global symbol
   // agentbridge.playwright.guard=false, the server starts as before. Bump the revision when the proxy changes what it
   // does: a Vibe home records it in its config intent and is written again once.
-  var PLAYWRIGHT_MCP_GUARD_REVISION = "capture-folder-v2";
+  var PLAYWRIGHT_MCP_GUARD_REVISION = "viewer-no-page-v3";
   var PLAYWRIGHT_MCP_GUARD_SCRIPT = "playwright-mcp-guard.cjs";
 
   function playwrightMcpGuardEnabled(options) {
@@ -7606,15 +7918,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var studioMcpEndpoint = resolveMcpEndpoint(options);
       if (vibeFlowFacade(studioMcpEndpoint, options)) {
         // a facade home has no c8o: a home that had it loses it
-        return syncVibeFlowCli(options, new File(home), studioMcpEndpoint, setupVibeFlowFacadeHome(options, new File(home), studioMcpEndpoint));
+        return syncVibeBashShell(options, new File(home),
+          syncVibeFlowCli(options, new File(home), studioMcpEndpoint, setupVibeFlowFacadeHome(options, new File(home), studioMcpEndpoint)));
       }
       var studioReport = setupVibeFromMcpProject(options, new File(home), vibeLegacyMcpEndpoint(studioMcpEndpoint));
       // Flow by c8o (flowCliMode), whose home the Flow pack leaves without the Flow MCP server, or its removal; each
       // sync keeps the skills and the section of the other
       studioReport = syncVibeFlowCli(options, new File(home), studioMcpEndpoint, studioReport);
       studioReport = syncVibeFlowPack(options, new File(home), studioMcpEndpoint, studioReport);
+      // the Legacy c8o of a yaml conversation (legacyCliMode), or its removal
+      studioReport = syncVibeLegacyCli(options, new File(home), studioMcpEndpoint, studioReport);
       // the conversation's edit profile, after both: it narrows what they allow
-      return syncVibeEditProfile(options, new File(home), studioReport);
+      return syncVibeBashShell(options, new File(home), syncVibeEditProfile(options, new File(home), studioReport));
     }
     report.attempted = true;
     try {
