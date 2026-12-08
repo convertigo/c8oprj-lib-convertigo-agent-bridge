@@ -423,6 +423,27 @@ juste apres avoir repondu au prompt qu'un Stop a annule. Le Bridge :
   refus d'un prompt qui n'est pas celui du tour est un `warning` `turn_busy` ou
   `other_prompt_error` (`otherRequest: true`).
 
+### Modeles de la passerelle Convertigo (Vibe)
+
+La liste des modeles est `gateway-models.json`, un fichier pour tout le serveur.
+Une lecture `runtimePresenceOnly` (ouverture du panneau, creation d'une
+conversation) sert la liste en cache, et relit `/models` quand elle a plus de
+5 min : la liste seule, 1,5 s de connexion et 2,5 s de lecture au plus, sans
+sonde d'effort ni Vibe de reglages. Un modele nouveau n'a pas d'efforts jusqu'a
+la lecture complete suivante, qui ne sonde que lui. Si la passerelle ne repond
+pas, la liste en cache reste, et la lecture suivante attend de nouveau 5 min.
+
+Quand le fournisseur derriere la passerelle refuse le modele d'un tour (Mistral
+`tier_not_allowed`, code 1910, HTTP 403 ; LiteLLM `key_model_access_denied`),
+le `turn/error` et l'`acp/response_error` du tour portent
+`modelRefused: {code: "model_not_allowed", model: "<alias>", retryable: false}`
+et leur message d'erreur devient `model_not_allowed: The gateway does not give
+access to the model <alias> (<type>). Choose another model.` a la place du
+corps du fournisseur. Le modele sort de l'offre (`refused` du fichier) jusqu'a
+ce qu'une lecture complete le sonde de nouveau et que la passerelle l'accepte ;
+un demarrage qui le demande recoit le modele par defaut. Une sonde d'effort
+refusee de la meme facon le retire aussi.
+
 Dans ce prototype, les demandes ACP `session/request_permission` sont traitees
 automatiquement en selectionnant l'option `allow_once` ou une option
 equivalente quand elle existe.
