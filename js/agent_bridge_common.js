@@ -1211,7 +1211,6 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of " + cliWhere + " and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
         "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
         "- After a change: `c8o sync` in the project folder (it checks the files first, and loads nothing while one is wrong) and read every line of its answer; then `c8o run`, `c8o lint` or `c8o view` as the task needs (`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`, and do not `sleep` after it). No sub-agent in this conversation.",
-        VIBE_PLAYWRIGHT_TOOLS_RULE,
         ""
       );
     } else if (profile === "yaml") {
@@ -1223,8 +1222,6 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "- Your file tools (`write_file`, `edit`) write only `c8oProject.yaml`, `_c8oProject/**` and `js/**` of the project (" + where + ") and your temporary folder; any other path is refused. Never write `_private/`, `DisplayObjects/` or other generated files, with any tool.",
         "- Keep the trailing space of every line that ends with `: ` (a bean line `↓Name [type-priority]: ` or an empty `key: `): the engine cannot read the file without it.",
         "- After a change: `project-reload(project)` and read its `errors`; then check with `project-lint`, `requestable-execute`, `mobile-builder-build` or `mobile-builder-open`, and `browser-verify` as the task needs.",
-        // the browser proofs go to browser-verify (the AGENTS.md of lib_ConvertigoMCP): the rule is for a call of its own
-        VIBE_PLAYWRIGHT_TOOLS_RULE.replace(/^- In /, "- When you call Playwright yourself rather than through `browser-verify`, in "),
         ""
       );
     } else if (profile === "html") {
@@ -4140,6 +4137,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     ""
   ].join("\n");
 
+  // A Studio home has the Playwright rule once, as the last line of the AGENTS.md of lib_ConvertigoMCP._setupVibe,
+  // whose recent versions write this same line: the sections the Bridge adds on top of it (edit profile, c8o of Flow or
+  // Low Code) do not repeat it. Its lead-in suits every profile, with or without browser-verify and the verifier
+  // sub-agent. An older lib_ConvertigoMCP did not write it: the line is added at the end of what it wrote.
+  function vibeStudioPlaywrightRule() {
+    return VIBE_PLAYWRIGHT_TOOLS_RULE.replace(/^- In /, "- When this home has the `playwright` MCP server and you call Playwright yourself, in ");
+  }
+
+  function ensureVibeStudioPlaywrightRule(vibeHome) {
+    var agentsFile = new File(vibeHome, "AGENTS.md");
+    if (!agentsFile.isFile()) {
+      return "missing";
+    }
+    var text = String(readTextFile(agentsFile));
+    if (text.indexOf("`tools.mcp_playwright.browser_navigate(") !== -1) {
+      return "unchanged";
+    }
+    writeTextFile(agentsFile, text.replace(/\s+$/, "") + "\n" + vibeStudioPlaywrightRule() + "\n");
+    return "updated";
+  }
+
   function appendVibeCompactionRules(vibeHome) {
     var agentsFile = new File(vibeHome, "AGENTS.md");
     if (!agentsFile.isFile()) {
@@ -4301,6 +4319,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         }
       }
       if (!boolValue(options && options.dryRun, false)) {
+        report.playwrightRuleStatus = ensureVibeStudioPlaywrightRule(new File(report.resolvedVibeHome));
+        if (report.playwrightRuleStatus === "updated") {
+          report.generated.push("AGENTS.md (Playwright rule)");
+        }
         report.compactionRulesStatus = appendVibeCompactionRules(new File(report.resolvedVibeHome));
         if (report.compactionRulesStatus === "updated") {
           report.generated.push("AGENTS.md (" + VIBE_COMPACTION_RULES_HEADING.replace(/^#+\s*/, "") + ")");
@@ -4667,8 +4689,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
-      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`).",
-      VIBE_PLAYWRIGHT_TOOLS_RULE
+      "- Never hand-edit Convertigo YAML or generated files (`c8oProject.yaml`, `_c8oProject/**`, `_flow/schemas/**`)."
     ].join("\n");
   }
 
@@ -4687,8 +4708,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "",
       "- `c8o` calls this engine with the authorization of this conversation: never print, copy or pass its token.",
       "- `c8o check` and `c8o sync` find the project of each file you name; `c8o run` and the other commands take `--project <name>` outside a project directory.",
-      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect.",
-      VIBE_PLAYWRIGHT_TOOLS_RULE
+      "- Do not fall back from `c8o` to the `Convertigo` MCP for Flow work after an error. Fix the file, or report the defect."
     ].join("\n");
   }
 

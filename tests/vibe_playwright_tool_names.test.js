@@ -23,13 +23,16 @@ for (const provider of ['codex', 'claude']) {
   assert.doesNotMatch(text, /tools\.mcp_playwright/, provider);
   assert.match(text, /`playwright\.browser_tabs\(\{action:"list"\}\)`/, provider);
 }
-// a Vibe home of the Studio takes its AGENTS.md from the Convertigo MCP project (_setupVibe): the sections the Bridge
-// writes there (c8o of a Flow or a Low Code conversation, the Flow facade) carry the rule
-for (const [name, text] of [['c8o, Flow conversation', vibeFlowCliFlowSection()], ['c8o, Low Code session', vibeFlowCliSection()],
-  ['Flow facade', vibeFlowFacadeAgents('http://localhost:18080/convertigo/api/flow-mcp')]]) {
-  assert.match(text, /In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools\.mcp_playwright\.browser_navigate\(\{ url \}\)`/, name);
+// a Vibe home of the Studio takes its AGENTS.md from the Convertigo MCP project (_setupVibe), whose last line is the rule
+// (vibeStudioPlaywrightRule, added by the Bridge when an older project did not write it): the sections the Bridge adds on
+// top of it (c8o of a Flow or a Low Code conversation) do not repeat it; a Flow facade home, whose AGENTS.md the Bridge
+// writes alone, has it once
+assert.match(vibeFlowFacadeAgents('http://localhost:18080/convertigo/api/flow-mcp'), /In `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools\.mcp_playwright\.browser_navigate\(\{ url \}\)`/, 'Flow facade');
+for (const [name, text] of [['c8o, Flow conversation', vibeFlowCliFlowSection()], ['c8o, Low Code session', vibeFlowCliSection()]]) {
+  assert.doesNotMatch(text, /tools\.mcp_playwright/, name);
 }
-assert.match(mergeVibeFlowCliSection('# Convertigo Vibe Workspace\n', true, true), /tools\.mcp_playwright\.browser_navigate/, 'merged into the home');
+assert.ok(vibeStudioPlaywrightRule().startsWith('- When this home has the `playwright` MCP server and you call Playwright yourself, in `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`'));
+assert.doesNotMatch(vibeStudioPlaywrightRule(), /browser-verify|sub-agent/, 'a lead-in for every profile');
 // every call the rule writes out fits the tools/list of the Playwright MCP installed when the rule was written (0.0.86): Vibe validates the arguments of a
 // run_typescript call against that schema and refuses an unknown key or a missing required one (e8 series of 07/12:
 // `ref`, `elements`, a screenshot without `scale`)

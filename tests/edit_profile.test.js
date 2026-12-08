@@ -155,14 +155,14 @@ test('with no project, the yaml grants skip the Tigo libraries and the Mobile Bu
     assert.ok(section.includes('of a project folder of the workspace (`/ws/<Project>`: the one `c8o import` creates, or `SalesPipeline`: `/ws/SalesPipeline`; `Other`: `/ws/Other`; never `lib_*` nor `mobilebuilder_tpl_*`)'), section);
     assert.match(section, /After a change: `c8o sync` in the project folder \(it checks the files first/);
     assert.doesNotMatch(section, /c8o check/);
-    // the browser proof of a CLI conversation: the Playwright names and call shapes of Vibe, and c8o view in the foreground
-    assert.match(section, /In `run_typescript`, call the Playwright tools by their exact names, without any tool search/);
+    // the browser proof of a CLI conversation: c8o view in the foreground; the Playwright rule is the home's own line
+    // (vibeStudioPlaywrightRule, at the end of what _setupVibe wrote), never repeated by the profile
     assert.match(section, /`c8o view` itself waits until the viewer is ready, up to about 95 s: run it in the foreground, never with `&` or `nohup`/);
-    // the yaml profile with the MCP tools: the same Playwright rule for a call of its own (its proofs go to browser-verify),
-    // and no c8o (its view rule stays the c8o profile's)
+    assert.doesNotMatch(section, /tools\.mcp_playwright/);
+    // the yaml profile with the MCP tools: no Playwright rule of its own either, and no c8o (its view rule stays the c8o
+    // profile's)
     const mcpSection = vibeEditProfileSection('yaml', editProfileProjects(none), false, '/ws');
-    assert.ok(mcpSection.includes('- When you call Playwright yourself rather than through `browser-verify`, in `run_typescript`, call the Playwright tools by their exact names, without any tool search'), mcpSection);
-    assert.ok(mcpSection.includes(VIBE_PLAYWRIGHT_TOOLS_RULE.replace(/^- In /, '')), mcpSection);
+    assert.doesNotMatch(mcpSection, /tools\.mcp_playwright/);
     assert.doesNotMatch(mcpSection, /`c8o (view|sync|run|lint)/);
     // with a project of the conversation, the section names it as before
     assert.match(vibeEditProfileSection('yaml', editProfileProjects(studio()), true, ''), /of the project \(`SalesPipeline`: `\/ws\/SalesPipeline`\)/);
