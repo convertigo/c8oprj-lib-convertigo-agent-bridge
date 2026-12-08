@@ -49,8 +49,8 @@ comment: Start a long-running vibe-acp process and create an ACP session.
       requestTimeoutMs: typeof requestTimeoutMs === "undefined" ? "" : requestTimeoutMs,
       agentRevealMode: typeof agentRevealMode === "undefined" ? "" : agentRevealMode,
       mcpCatalogKey: typeof mcpCatalogKey === "undefined" ? "" : mcpCatalogKey,
-      prewarm: typeof prewarm === "undefined" ? false : prewarm,
-      panelInteractions: typeof panelInteractions === "undefined" ? "" : panelInteractions
+      panelInteractions: typeof panelInteractions === "undefined" ? "" : panelInteractions,
+      prewarm: typeof prewarm === "undefined" ? false : prewarm
     });'
 ↓result [steps.JsonToXmlStep-1781600000202]: 
   jsonObject: 
