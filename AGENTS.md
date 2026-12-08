@@ -780,6 +780,13 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   and zsh fails bash scripts (`[ "$a" == "$b" ]`: « == not found »). A `shell`
   already in the table is kept; No Code homes are unchanged. Cover with
   `node --test tests/vibe_bash_shell.test.js`.
+- Vibe's bash tool refuses an interpreter run alone (`denylist_standalone`:
+  `python3`, `bash`, `vi`...), so `echo ... | python3` fails while
+  `python3 -c '...'` and `python3 file.py` run. Keep that guard; the one-line
+  `VIBE_SHELL_PYTHON_RULE` tells the agents that have the shell how to call
+  Python: No Code under `sandboxed-shell` or `full`, Studio and Flow facade
+  homes unless the Studio is read only. Test:
+  `node --test tests/vibe_shell_python_rule.test.js`.
 
 ## Convertigo MCP missing at a Vibe session start
 
