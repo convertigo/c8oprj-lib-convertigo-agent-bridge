@@ -1,0 +1,40 @@
+comment: Answer a question of the agent (question/request) or a permission request held for the panel (permission/request).
+↓Run [steps.SimpleStep-1797100000401]: 
+  expression: |
+    'include("js/vibe_agent_bridge.js");
+    C8O.agentBridge.requireCaller();
+    result = C8O.agentBridge.answerInteraction({
+      handle: typeof handle === "undefined" ? "" : handle,
+      requestId: typeof requestId === "undefined" ? "" : requestId,
+      action: typeof action === "undefined" ? "" : action,
+      content: typeof content === "undefined" ? "" : content,
+      optionId: typeof optionId === "undefined" ? "" : optionId
+    });'
+↓result [steps.JsonToXmlStep-1797100000402]: 
+  jsonObject: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: JS
+        - →→: result
+  key: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: PLAIN
+        - →→: result
+↓handle [variables.RequestableVariable-1797100000403]: 
+  comment: Process handle returned by agent_vibe_start. Defaults to the handle stored in the HTTP session.
+  description: Process handle returned by agent_vibe_start. Defaults to the handle stored in the HTTP session.
+↓requestId [variables.RequestableVariable-1797100000404]: 
+  comment: The requestId of the question/request or permission/request event.
+  description: The requestId of the question/request or permission/request event.
+↓action [variables.RequestableVariable-1797100000405]: 
+  comment: For a question - accept, decline or cancel.
+  description: For a question - accept, decline or cancel.
+↓content [variables.RequestableVariable-1797100000406]: 
+  comment: For an accepted question - the answers as a JSON object keyed like the properties of its schema (q0, q1...).
+  description: For an accepted question - the answers as a JSON object keyed like the properties of its schema (q0, q1...).
+↓optionId [variables.RequestableVariable-1797100000407]: 
+  comment: For a permission - the optionId chosen among the options of the request.
+  description: For a permission - the optionId chosen among the options of the request.

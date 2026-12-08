@@ -507,3 +507,37 @@ Validation faite le 2026-06-15 via HTTP `localhost:18082` :
 - `agent_events` retourne les evenements initiaux du process Vibe ACP.
 - `agent_vibe_close` ferme le process.
 - `agent_sweep_expired` supprime les handles abandonnes.
+
+## Panel interactions: agent questions and held permissions
+
+A panel that shows them says so when it starts a Vibe process: `agent_vibe_start` with
+`panelInteractions=questions,permissions` (either word alone works). Without it the Bridge keeps the former behaviour:
+agent questions are cancelled and permission requests answered by the Bridge.
+
+- **Questions.** With `questions`, the Bridge declares `elicitation.form` in the ACP `initialize`, so Vibe enables its
+  `ask_user_question` tool. Its `elicitation/create` request is held and pushed as
+  `question/request {requestId, sessionId, toolCallId, message, schema, expiresInMs}`. `schema` is the ACP
+  `requestedSchema`: one property per question (`q0`, `q1`...), `type: "string"` with `oneOf: [{const, title}]` for a
+  single choice, `type: "array"` with `items.anyOf` for several. The answer may also be a free text.
+- **Permissions.** With `permissions` and `agent_vibe_prompt` `permissionMode=ask` (that turn only; `auto` by default),
+  a `session/request_permission` is held and pushed as
+  `permission/request {requestId, sessionId, title, toolCall, options: [{optionId, name, kind}], expiresInMs}`.
+  The No Code tool policy still refuses its tools first, and No Code processes always answer at once.
+- **Answer.** `agent_interaction_answer` with `handle` and `requestId`, then:
+  - for a question, `action` (`accept`, `decline` or `cancel`) and, for `accept`, `content`: a JSON object keyed like
+    the schema's properties;
+  - for a permission, `optionId`, one of the options offered.
+
+  The Bridge answers the agent and pushes `question/resolved {requestId, action, content}` or
+  `permission/selected {requestId, optionId, byUser: true}`. The call answers `{ok, status: "answered"}`, or
+  `not_pending` when the request was already answered, expired or cancelled.
+- **Timeouts and stops.**
+  - A question left unanswered for 10 minutes is cancelled and pushed as `question/expired`.
+  - A permission left 5 minutes gets its `reject_once` option and is pushed as `permission/expired`.
+  - `agent_interrupt` cancels what waits: `question/resolved` with action `cancel`, `permission/cancelled`.
+
+### Claude edits and writes
+
+`tool/update` of an Edit, MultiEdit or Write carries `diffs: [{path, oldText, newText, startLine?, truncated?}]`, 8,000
+characters in all, each side cut at 4,000. They come from Claude's structured patch when the result has one, so each
+hunk carries its start line; otherwise from the call's whole input.

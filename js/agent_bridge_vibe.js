@@ -834,6 +834,10 @@
     // a settings probe (discoverVibeSettings) closes at once and does not count toward the user's limit
     entry.ownerKey = boolValue(options.settingsProbe, false) ? "" : trim(options.userId);
     entry.noCode = noCode;
+    // The interactions the panel shows (agent questions, held permissions): an older panel gets the former behaviour.
+    var panelInteractions = panelInteractionsOf(options);
+    entry.panelQuestions = panelInteractions.questions;
+    entry.panelPermissions = panelInteractions.permissions;
     entry.prewarm = boolValue(options.prewarm, false);
     entry.modelConfigRevision = VIBE_MODEL_CONFIG_REVISION;
     entry.vibeHome = vibeHome;
@@ -922,7 +926,9 @@
           },
           session: {
             configOptions: {}
-          }
+          },
+          // Vibe enables its ask_user_question tool only for a client that shows forms (elicitation.form).
+          elicitation: entry.panelQuestions === true ? { form: {} } : undefined
         }
       }, timeoutMs);
       startupMark("acp/initialize");
@@ -1297,6 +1303,8 @@
     entry.prewarm = false;
 
     entry.convertigoRevealMode = revealModeEnabled(options, entry);
+    // "ask": the agent's permission requests wait for the panel's answer (permission/request), for this turn.
+    entry.permissionMode = trim(options.permissionMode != null ? options.permissionMode : optionOrRequest(options, "permissionMode")).toLowerCase() === "ask" ? "ask" : "auto";
     var promptText = String(options.prompt || "");
     if (!trim(promptText).length) {
       return { ok: false, status: "error", handle: handle, error: "prompt is required", timestamp: now() };

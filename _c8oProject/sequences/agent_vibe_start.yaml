@@ -49,7 +49,8 @@ comment: Start a long-running vibe-acp process and create an ACP session.
       requestTimeoutMs: typeof requestTimeoutMs === "undefined" ? "" : requestTimeoutMs,
       agentRevealMode: typeof agentRevealMode === "undefined" ? "" : agentRevealMode,
       mcpCatalogKey: typeof mcpCatalogKey === "undefined" ? "" : mcpCatalogKey,
-      prewarm: typeof prewarm === "undefined" ? false : prewarm
+      prewarm: typeof prewarm === "undefined" ? false : prewarm,
+      panelInteractions: typeof panelInteractions === "undefined" ? "" : panelInteractions
     });'
 ↓result [steps.JsonToXmlStep-1781600000202]: 
   jsonObject: 
@@ -212,3 +213,6 @@ comment: Start a long-running vibe-acp process and create an ACP session.
     - ↑traceable: false
     - →→: xd8e180806a1c1d83a6255212121ab827
   visibility: 15
+↓panelInteractions [variables.RequestableVariable-1797100000501]: 
+  comment: The interactions the panel shows, comma separated - questions (the agent may ask questions, Vibe elicitation) and permissions (permission requests can wait for the panel in the ask mode).
+  description: The interactions the panel shows, comma separated - questions (the agent may ask questions, Vibe elicitation) and permissions (permission requests can wait for the panel in the ask mode).
