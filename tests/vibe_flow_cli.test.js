@@ -59,7 +59,12 @@ class DiskFile {
   getParentFile() { return new DiskFile(path.dirname(this.p)); }
   canExecute() { try { fs.accessSync(this.p, fs.constants.X_OK); return true; } catch (e) { return false; } }
   setExecutable() { fs.chmodSync(this.p, 0o755); return true; }
-  delete() { fs.renameSync(this.p, this.p + ".removed-by-test"); return true; }
+  // as java.io.File: a folder that still holds a file is not deleted (a file the test "deleted" is only renamed)
+  delete() {
+    if (this.isDirectory() && fs.readdirSync(this.p).some((n) => !n.endsWith(".removed-by-test"))) return false;
+    fs.renameSync(this.p, this.p + ".removed-by-test");
+    return true;
+  }
   toString() { return this.p; }
 }
 DiskFile.pathSeparator = ":";
@@ -219,6 +224,8 @@ test("the home gets c8o, its skill and its section, and loses them when the conv
     assert.equal(env.PATH, path.join(home, "bin") + ":/usr/bin");
     assert.deepEqual(applyFlowCliEnvironment({ PATH: "/usr/bin" }, home, "codex", LEGACY, {}), { PATH: "/usr/bin" });
     // the same conversation on a server that keeps the Flow MCP server: no c8o left
+    // a file of the agent's own in bin: the folder stays with it
+    fs.writeFileSync(path.join(home, "bin", "mine"), "x");
     const system = System;
     System = { getProperty: (name) => (name === "convertigo.agent.flowCli" ? "false" : null), getenv: () => "" };
     report = syncVibeFlowCli({}, new DiskFile(home), LEGACY, { ok: true, copied: [], reused: [], generated: [] });
@@ -228,6 +235,7 @@ test("the home gets c8o, its skill and its section, and loses them when the conv
     for (const gone of ["c8o.json", "bin/c8o", "bin/c8o.cmd", "skills/convertigo-flow-cli"]) {
       assert.equal(fs.existsSync(path.join(home, gone)), false, gone);
     }
+    assert.equal(fs.readFileSync(path.join(home, "bin", "mine"), "utf8"), "x");
     assert.match(fs.readFileSync(path.join(home, "config.toml"), "utf8"), /^enabled_skills = \["convertigo-vibe-generalist"\]/);
     assert.equal(fs.readFileSync(path.join(home, "AGENTS.md"), "utf8").indexOf("c8o command"), -1);
   });

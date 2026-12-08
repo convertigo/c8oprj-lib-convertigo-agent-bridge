@@ -66,7 +66,12 @@ class DiskFile {
   getParentFile() { return new DiskFile(path.dirname(this.p)); }
   canExecute() { try { fs.accessSync(this.p, fs.constants.X_OK); return true; } catch (e) { return false; } }
   setExecutable() { fs.chmodSync(this.p, 0o755); return true; }
-  delete() { fs.renameSync(this.p, this.p + ".removed-by-test"); return true; }
+  // as java.io.File: a folder that still holds a file is not deleted (a file the test "deleted" is only renamed)
+  delete() {
+    if (this.isDirectory() && fs.readdirSync(this.p).some((n) => !n.endsWith(".removed-by-test"))) return false;
+    fs.renameSync(this.p, this.p + ".removed-by-test");
+    return true;
+  }
   toString() { return this.p; }
 }
 DiskFile.pathSeparator = ":";
@@ -256,7 +261,7 @@ test("the home gets c8o, its skill alone, the Convertigo tools hidden and the c8
     System = saved.System;
     assert.equal(out.ok, true, out.error);
     assert.equal(out.legacyCli, false);
-    for (const gone of ["c8o.json", "bin/c8o", "bin/c8o.cmd", "skills/convertigo-legacy-cli"]) {
+    for (const gone of ["c8o.json", "bin/c8o", "bin/c8o.cmd", "bin", "skills/convertigo-legacy-cli"]) {
       assert.equal(fs.existsSync(path.join(home, gone)), false, gone);
     }
     assert.match(config(), /^enabled_skills = \["convertigo-vibe-generalist"\]\n\n\[\[mcp_servers\]\]/);

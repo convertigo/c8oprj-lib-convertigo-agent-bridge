@@ -33,11 +33,19 @@ for (const [name, text] of [['c8o, Flow conversation', vibeFlowCliFlowSection()]
 }
 assert.ok(vibeStudioPlaywrightRule().startsWith('- When this home has the `playwright` MCP server and you call Playwright yourself, in `run_typescript`, call the Playwright tools by their exact names, without any tool search: `tools.mcp_playwright.browser_navigate({ url })`'));
 assert.doesNotMatch(vibeStudioPlaywrightRule(), /browser-verify|sub-agent/, 'a lead-in for every profile');
-// every call the rule writes out fits the tools/list of the Playwright MCP installed when the rule was written (0.0.86): Vibe validates the arguments of a
-// run_typescript call against that schema and refuses an unknown key or a missing required one (e8 series of 07/12:
-// `ref`, `elements`, a screenshot without `scale`)
-const schemas = Object.fromEntries(JSON.parse(fs.readFileSync('tests/fixtures/playwright-mcp-0.0.86-tools.json', 'utf8')).tools
-  .map((t) => [t.name, t.inputSchema]));
+// every call the rule writes out fits the tools/list of the Playwright MCP a new install takes by default (0.0.86): Vibe
+// validates the arguments of a run_typescript call against that schema and refuses an unknown key or a missing required
+// one (e8 series of 07/12: `ref`, `elements`, a screenshot without `scale`). The fixture is the one of the default
+// version: raising the default without a fixture of its own tools/list fails here.
+assert.equal(codexPlaywrightMcpPackageSpec({}), '@playwright/mcp@0.0.86', 'a new install takes the version the rule was checked against, not latest');
+const pinned = codexPlaywrightMcpPackageSpec({}).split('@').pop();
+const fixture = JSON.parse(fs.readFileSync('tests/fixtures/playwright-mcp-' + pinned + '-tools.json', 'utf8'));
+assert.equal(fixture.source.split(',')[0], '@playwright/mcp ' + pinned, 'the fixture is the tools/list of the default version');
+// the options still choose another version or package
+assert.equal(codexPlaywrightMcpPackageSpec({ playwrightMcpVersion: 'latest' }), '@playwright/mcp@latest');
+assert.equal(codexPlaywrightMcpPackageSpec({ codexPlaywrightMcpVersion: '0.0.90' }), '@playwright/mcp@0.0.90');
+assert.equal(codexPlaywrightMcpPackageSpec({ playwrightMcpPackage: '@acme/mcp', playwrightVersion: '1.2.3' }), '@acme/mcp@1.2.3');
+const schemas = Object.fromEntries(fixture.tools.map((t) => [t.name, t.inputSchema]));
 const fits = (schema, value, where) => {
   for (const key of Object.keys(value)) assert.ok(schema.properties && key in schema.properties, where + ': unknown key ' + key);
   for (const key of schema.required || []) assert.ok(key in value, where + ': missing ' + key);

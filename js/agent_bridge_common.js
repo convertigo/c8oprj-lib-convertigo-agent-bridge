@@ -4827,6 +4827,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         if (errors.length) {
           throw new Error("Unable to remove the c8o files: " + JSON.stringify(errors));
         }
+        // the folder of the launchers, once empty: File.delete leaves a folder that still holds a file
+        if (!legacy && bin.isDirectory()) {
+          bin["delete"]();
+        }
       }
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
@@ -6718,6 +6722,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return port;
   }
 
+  // The Playwright MCP version a new install takes when the options name none: the one whose tools/list the browser rule
+  // was checked against (tests/fixtures/playwright-mcp-0.0.86-tools.json). Raise it together with that fixture and its
+  // test (tests/vibe_playwright_tool_names.test.js). An install already in place is reused as it is.
+  var PLAYWRIGHT_MCP_VERSION = "0.0.86";
+
   function codexPlaywrightMcpPackageSpec(options) {
     options = options || {};
     var name = trim(
@@ -6731,7 +6740,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       options.playwrightMcpVersion ||
       options.codexPlaywrightVersion ||
       options.playwrightVersion
-    ) || "latest";
+    ) || PLAYWRIGHT_MCP_VERSION;
     if (!version.length) {
       return name;
     }

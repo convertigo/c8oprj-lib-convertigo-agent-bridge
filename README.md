@@ -666,13 +666,13 @@ Check the local Codex CLI runtime used by the agent bridge.
 <td>playwrightMcpPackage</td><td>Optional npm package name for Playwright MCP. Defaults to @playwright/mcp.</td>
 </tr>
 <tr>
-<td>playwrightMcpVersion</td><td>Optional npm package version for Playwright MCP. Defaults to latest.</td>
+<td>playwrightMcpVersion</td><td>Optional npm package version for Playwright MCP. Defaults to 0.0.86, the version the browser rule is checked against.</td>
 </tr>
 <tr>
 <td>playwrightPackage</td><td>Compatibility alias for playwrightMcpPackage. Defaults to @playwright/mcp.</td>
 </tr>
 <tr>
-<td>playwrightVersion</td><td>Compatibility alias for playwrightMcpVersion. Defaults to latest.</td>
+<td>playwrightVersion</td><td>Compatibility alias for playwrightMcpVersion. Defaults to 0.0.86.</td>
 </tr>
 <tr>
 <td>projectId</td><td>Optional project identifier included in scoped homes.</td>
@@ -825,13 +825,13 @@ Prepare a Codex CLI conversation entry. The Codex process is launched by agent_c
 <td>playwrightMcpPackage</td><td>Optional npm package name for Playwright MCP. Defaults to @playwright/mcp.</td>
 </tr>
 <tr>
-<td>playwrightMcpVersion</td><td>Optional npm package version for Playwright MCP. Defaults to latest.</td>
+<td>playwrightMcpVersion</td><td>Optional npm package version for Playwright MCP. Defaults to 0.0.86, the version the browser rule is checked against.</td>
 </tr>
 <tr>
 <td>playwrightPackage</td><td>Compatibility alias for playwrightMcpPackage. Defaults to @playwright/mcp.</td>
 </tr>
 <tr>
-<td>playwrightVersion</td><td>Compatibility alias for playwrightMcpVersion. Defaults to latest.</td>
+<td>playwrightVersion</td><td>Compatibility alias for playwrightMcpVersion. Defaults to 0.0.86.</td>
 </tr>
 <tr>
 <td>projectId</td><td>Optional project identifier included in scoped homes.</td>
