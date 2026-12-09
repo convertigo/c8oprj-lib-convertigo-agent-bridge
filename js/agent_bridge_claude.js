@@ -1463,16 +1463,37 @@
     if (normalizeSkillProfile(base) === "nocode" || claudeFlowFacade(base) || claudeGatewayModel(trim(base.model || base.agentModel))) {
       return false;
     }
-    if (trim(base.tigoResourcesHandle || optionOrRequest(base, "tigoResourcesHandle")).length) {
-      return false;
-    }
     var extra = typeof base.env === "string" ? parseJsonSafe(base.env, {}) || {} : base.env && typeof base.env === "object" ? base.env : {};
     for (var i = 0; i < CLAUDE_CREDENTIAL_VARIABLES.length; i++) {
       if (environmentHasValue(CLAUDE_CREDENTIAL_VARIABLES[i]) || trim(extra[CLAUDE_CREDENTIAL_VARIABLES[i]]).length) {
         return false;
       }
     }
-    return legacyCliMode("claude", resolveMcpEndpoint(base), base);
+    // The start and the setup lease the viewer port on the options, not on the profile base: it still makes the home the
+    // conversation's own (conversationEditProfile).
+    var modeOptions = {};
+    for (var key in base) {
+      if (Object.prototype.hasOwnProperty.call(base, key)) {
+        modeOptions[key] = base[key];
+      }
+    }
+    if (intValue(modeOptions.viewerDebugPort, 0, 0, 65535) < 1024 && options && options !== base) {
+      modeOptions.viewerDebugPort = options.viewerDebugPort;
+    }
+    if (!legacyCliMode("claude", resolveMcpEndpoint(base), modeOptions)) {
+      return false;
+    }
+    // (the Assistant passes the handle of the user's Tigo resources even when they declare no MCP connection)
+    var tigoConnections = [];
+    try {
+      tigoConnections = typeof tigoMcpConnections === "function" ? tigoMcpConnections(base) : [];
+    } catch (_unreadableTigoResources) {
+      return false;
+    }
+    if (tigoConnections && tigoConnections.length) {
+      return false;
+    }
+    return true;
   }
 
   // The yaml section of a Vibe home, for Claude Code: its file tools are Write and Edit, and nothing confines their paths
@@ -1947,6 +1968,29 @@
     // As the Vibe and Codex setups, for a conversation with the legacy c8o only: the setup before each message writes the
     // conversation's home without a viewer port, only a start leases one, and c8o.json would lose the headers of that
     // port and of the conversation. The lease of the conversation's start gives the port back.
+    // The Assistant names the conversation's home by its path once it knows it: when that path is exactly the home of the
+    // conversation scope for these options, the setup takes the scope instead, as claudeStart does with its port.
+    var explicitClaudeHome = trim(options.claudeHome || options.agentHome);
+    if (explicitClaudeHome.length && trim(options.editProfile).toLowerCase() === "yaml" && trim(options.conversationId).length) {
+      var scoped = {};
+      for (var optionName in options) {
+        if (Object.prototype.hasOwnProperty.call(options, optionName)) {
+          scoped[optionName] = options[optionName];
+        }
+      }
+      scoped.claudeHome = "";
+      scoped.agentHome = "";
+      scoped.claudeHomeScope = "conversation";
+      scoped.homeScope = "conversation";
+      var conversationHome = resolveClaudeHome(scoped, claudeInstallDir(scoped, resolveWorkspaceRoot(scoped)));
+      if (conversationHome.scope === "conversation" && !trim(conversationHome.error).length
+          && filePath(new File(conversationHome.path)) === filePath(new File(explicitClaudeHome))) {
+        options.claudeHome = "";
+        options.agentHome = "";
+        options.claudeHomeScope = "conversation";
+        options.homeScope = "conversation";
+      }
+    }
     if (intValue(options.viewerDebugPort, 0, 0, 65535) < 1024 && !trim(options.claudeHome || options.agentHome).length
         && trim(options.claudeHomeScope || options.homeScope || options.scope).toLowerCase() === "conversation"
         && claudeLegacyCliMode(options)) {

@@ -192,9 +192,11 @@ test("the default profile, the switch off, a gateway model, a credential in the 
     ["Studio credential", () => { environmentHasValue = (name) => name === "CLAUDE_CODE_OAUTH_TOKEN"; return yaml(); }],
     ["Bedrock", () => { environmentHasValue = (name) => name === "CLAUDE_CODE_USE_BEDROCK"; return yaml(); }],
     ["credential of the process environment", () => { environmentHasValue = () => false; return yaml({ env: JSON.stringify({ ANTHROPIC_API_KEY: "test-value" }) }); }],
-    ["Tigo resources", () => { environmentHasValue = () => false; return yaml({ tigoResourcesHandle: "lib_ConvertigoAssistant.resources.0a1b2c3d-0000-4000-8000-000000000000" }); }],
-    ["no c8o.mjs", null]
+    ["no c8o.mjs", null],
+    // last: its stub is taken back after the loop
+    ["Tigo MCP connections", () => { environmentHasValue = () => false; tigoMcpConnections = () => [{ name: "crm" }]; return yaml({ tigoResourcesHandle: "lib_ConvertigoAssistant.resources.0a1b2c3d-0000-4000-8000-000000000000" }); }]
   ];
+  try {
   for (const [label, options] of cases) {
     withCli(label !== "no c8o.mjs", (tmp) => {
       const home = path.join(tmp, "claude-home");
@@ -206,6 +208,32 @@ test("the default profile, the switch off, a gateway model, a credential in the 
       assert.equal(result.config.mcpServers.convertigo.headers["X-Convertigo-Edit-Profile"], undefined, label);
     });
   }
+  } finally {
+    delete globalThis.tigoMcpConnections;
+  }
+});
+
+test("a handle of Tigo resources without MCP connection keeps yaml (the Assistant always passes it)", () => {
+  withCli(true, () => {
+    environmentHasValue = () => false;
+    try {
+      const handle = "lib_ConvertigoAssistant.resources.0a1b2c3d-0000-4000-8000-000000000000";
+      tigoMcpConnections = () => [];
+      assert.equal(claudeLegacyCliMode(yaml({ tigoResourcesHandle: handle })), true, "no connection");
+      tigoMcpConnections = () => { throw new Error("Invalid Tigo resource handle"); };
+      assert.equal(claudeLegacyCliMode(yaml({ tigoResourcesHandle: handle })), false, "unreadable resources");
+    } finally {
+      delete globalThis.tigoMcpConnections;
+    }
+  });
+});
+
+test("the viewer port leased on the options, not on the profile base, keeps yaml; a path alone is not a scope", () => {
+  withCli(true, () => {
+    assert.equal(claudeLegacyCliMode({ profileBaseOptions: yaml({ viewerDebugPort: 0 }), viewerDebugPort: 45991 }), true, "port on the options");
+    assert.equal(claudeLegacyCliMode(yaml({ viewerDebugPort: 0, claudeHome: "/ws/conversations/conversation-x/claude-home" })), false, "a path is not a scope");
+    assert.equal(claudeLegacyCliMode(yaml({ viewerDebugPort: 0 })), false, "no port, no scope");
+  });
 });
 
 test("leaving the yaml profile takes the skill, the section and the header away", () => {
@@ -346,15 +374,27 @@ test("the setup before each message of a yaml conversation gives c8o.json the vi
   withCli(true, (tmp) => {
     conversationViewerDebugPort = () => 45991;
     const options = yaml({ viewerDebugPort: "", claudeHomeScope: "conversation" });
-    const saved = { detectClaudeRuntime, installAgentSkills, bootstrapClaudeHome, claudeDoctorAuthentication };
+    const saved = { detectClaudeRuntime, installAgentSkills, bootstrapClaudeHome, claudeDoctorAuthentication, stableId };
     let seen = null;
     try {
+      stableId = (prefix, value) => prefix + "-" + value;
       detectClaudeRuntime = () => ({ claude: { found: false }, home: { path: "", error: "" }, mcp: {} });
       bootstrapClaudeHome = () => ({ ok: true });
       installAgentSkills = (opts) => { seen = opts.viewerDebugPort; return { ok: true }; };
       claudeDoctorAuthentication = () => ({ configured: false });
       C8O.agentBridge.claudeSetup(options);
       assert.equal(seen, 45991);
+      // the Assistant names the conversation's home by its path: exactly the conversation scope's home, it is leased too;
+      // any other explicit home (the user's) is left as it was
+      const root = claudeInstallDir(yaml(), resolveWorkspaceRoot(yaml()));
+      const conversationHome = resolveClaudeHome(yaml({ viewerDebugPort: "", claudeHomeScope: "conversation" }), root).path;
+      seen = null;
+      C8O.agentBridge.claudeSetup(yaml({ viewerDebugPort: "", claudeHome: conversationHome }));
+      assert.equal(seen, 45991, "explicit conversation home");
+      const userHome = resolveClaudeHome(yaml({ viewerDebugPort: "", claudeHomeScope: "user" }), root).path;
+      seen = null;
+      C8O.agentBridge.claudeSetup(yaml({ viewerDebugPort: "", claudeHome: userHome }));
+      assert.equal(seen, "", "explicit user home");
       // the default profile keeps the setup as it was
       seen = null;
       C8O.agentBridge.claudeSetup(yaml({ viewerDebugPort: "", claudeHomeScope: "conversation", editProfile: "" }));
