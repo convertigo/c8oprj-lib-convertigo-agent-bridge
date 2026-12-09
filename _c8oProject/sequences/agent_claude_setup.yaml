@@ -15,6 +15,7 @@ responseTimeout: 900
       agentProfile: typeof agentProfile === "undefined" ? "" : agentProfile,
       skillProfile: typeof skillProfile === "undefined" ? "" : skillProfile,
       assistantContext: typeof assistantContext === "undefined" ? "" : assistantContext,
+      editProfile: typeof editProfile === "undefined" ? "" : editProfile,
       assistantSurface: typeof assistantSurface === "undefined" ? "" : assistantSurface,
       mcpEndpoint: typeof mcpEndpoint === "undefined" ? "" : mcpEndpoint,
       claudePath: typeof claudePath === "undefined" ? "" : claudePath,
@@ -77,6 +78,9 @@ responseTimeout: 900
   comment: Skill profile used to select the managed skill pack, for example nocode or generalist.
 ↓assistantContext [variables.RequestableVariable-1789369797793]: 
   comment: Assistant context supplied by the embedding surface, for example nocode.
+↓editProfile [variables.RequestableVariable-1816000000105]: 
+  comment: 'The edit profile of a Studio conversation (yaml, empty for the default MCP tools): with yaml, the c8o command of lib_ConvertigoMCP in its Claude home and the MCP header.'
+  description: 'The edit profile of a Studio conversation (yaml, empty for the default MCP tools): with yaml, the c8o command of lib_ConvertigoMCP in its Claude home and the MCP header.'
 ↓assistantSurface [variables.RequestableVariable-1789369797795]: 
   comment: Assistant surface supplied by the embedding surface, for example nocode or studio.
 ↓mcpEndpoint [variables.RequestableVariable-1789369797797]: 

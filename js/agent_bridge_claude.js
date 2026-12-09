@@ -181,6 +181,10 @@
         headers: JSON.parse(JSON.stringify(headers))
       };
     }
+    // the yaml profile of a conversation with the Legacy c8o: the server refuses the tools that change a project
+    if (claudeLegacyCliMode(options)) {
+      servers[serverName].headers[EDIT_PROFILE_HEADER] = "yaml";
+    }
     var playwright = claudePlaywrightServer(options);
     if (playwright !== null) {
       servers.playwright = playwright;
@@ -1444,6 +1448,53 @@
     return claudeWorkingDir(options) + "/.playwright-mcp";
   }
 
+  // The credentials Claude Code reads in its environment (they win over the sign-in of its home)
+  var CLAUDE_CREDENTIAL_VARIABLES = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+  // The Legacy c8o of a yaml Studio conversation (legacyCliMode "claude"; the conversation's own options, not a copy for
+  // another profile). Claude Code gives its commands its whole environment and cannot keep a variable from them: the
+  // process gets no other token than the c8o one (claudeStart), so a process that needs another one in its environment
+  // has no c8o: a gateway model (ANTHROPIC_AUTH_TOKEN) or a credential of the Studio's environment. Never for a Flow or
+  // No Code conversation, nor one with the MCP connections of Tigo resources (their secrets pass by the environment, under
+  // any name).
+  function claudeLegacyCliMode(options) {
+    var base = options && options.profileBaseOptions || options || {};
+    if (normalizeSkillProfile(base) === "nocode" || claudeFlowFacade(base) || claudeGatewayModel(trim(base.model || base.agentModel))) {
+      return false;
+    }
+    if (trim(base.tigoResourcesHandle || optionOrRequest(base, "tigoResourcesHandle")).length) {
+      return false;
+    }
+    var extra = typeof base.env === "string" ? parseJsonSafe(base.env, {}) || {} : base.env && typeof base.env === "object" ? base.env : {};
+    for (var i = 0; i < CLAUDE_CREDENTIAL_VARIABLES.length; i++) {
+      if (environmentHasValue(CLAUDE_CREDENTIAL_VARIABLES[i]) || trim(extra[CLAUDE_CREDENTIAL_VARIABLES[i]]).length) {
+        return false;
+      }
+    }
+    return legacyCliMode("claude", resolveMcpEndpoint(base), base);
+  }
+
+  // The yaml section of a Vibe home, for Claude Code: its file tools are Write and Edit, and nothing confines their paths
+  // but the rule.
+  function claudeLegacyCliSection(section) {
+    return String(section)
+      .replace("- The `Convertigo` MCP tools are not offered here. The reading and testing ones",
+        "- Do not use the `convertigo` MCP tools (`mcp__convertigo__*`) in this conversation (the server refuses those that change a project). The reading and testing ones")
+      .replace("- Your file tools (`write_file`, `edit`) write only ", "- Write (`Write`, `Edit`) only ")
+      .replace("; any other path is refused.", ".");
+  }
+
+  // CLAUDE.md of a Studio conversation with the yaml section of its Legacy c8o, or without it
+  function claudeLegacyCliInstructions(instructions, options) {
+    if (!claudeLegacyCliMode(options)) {
+      return instructions;
+    }
+    var cliRoot = !resolveProjectIdOption(options).length ? cliProjectsRoot(options) : "";
+    return mergeVibeEditProfileAgents(instructions,
+      claudeLegacyCliSection(vibeEditProfileSection("yaml", editProfileProjects(options), true, cliRoot))).replace(/\s+$/, "");
+  }
+
   function claudeInstructions(options, profile) {
     var capabilityProfile = agentCapabilityProfile({ agentProfile: profile });
     var isNoCode = capabilityProfile.id === "nocode";
@@ -1602,7 +1653,9 @@
       } else {
         report.reused.push(CLAUDE_MCP_CONFIG_FILE);
       }
-      var instructions = flowFacade ? claudeFlowInstructions(options) : claudeInstructions(options, capabilityProfile.id);
+      var instructions = flowFacade ? claudeFlowInstructions(options)
+        : capabilityProfile.id === "nocode" ? claudeInstructions(options, capabilityProfile.id)
+        : claudeLegacyCliInstructions(claudeInstructions(options, capabilityProfile.id), options);
       var instructionsWrite = writeManagedTextFile(new File(homeDir, CLAUDE_INSTRUCTIONS_FILE), instructions, false);
       if (instructionsWrite.status === "unchanged") {
         report.reused.push(CLAUDE_INSTRUCTIONS_FILE);
@@ -1803,6 +1856,9 @@
         report.message = "Convertigo NoCode skill configured";
       } else if (claudeFlowFacade(options)) {
         installClaudeFlowSkills(options, homeDir, dryRun, report);
+        if (!dryRun) {
+          writeLegacyCliFiles(homeDir, false, resolveMcpEndpoint(options), options, report);
+        }
       } else {
         var generalistOptions = copyOptionsWithProfile(options, "generalist");
         var skillFile = new File(new File(new File(homeDir, "skills"), "convertigo-generalist"), "SKILL.md");
@@ -1851,6 +1907,12 @@
           report.ok = false;
           report.warnings.push("Unable to remove the NoCode skill from the Studio home: " + JSON.stringify(noCodeRemoval.errors));
         }
+        // the Legacy c8o of a yaml conversation (claudeLegacyCliMode): c8o.json, bin/c8o and its skill, or that skill
+        // taken away; CLAUDE.md has its section (bootstrapClaudeHome)
+        if (!dryRun) {
+          report.legacyCli = claudeLegacyCliMode(options);
+          writeLegacyCliFiles(homeDir, report.legacyCli, resolveMcpEndpoint(options), options, report);
+        }
         // Remove stale Flow skills only when the capability is unavailable.
         if (!flowAvailable) {
           var flowRemoval = removeClaudeHomeSkills(homeDir, VIBE_FLOW_SKILL_SLUGS, dryRun);
@@ -1881,6 +1943,17 @@
     }
     if (boolValue(options.login || options.claudeLogin, false)) {
       return C8O.agentBridge.claudeLoginStart(options);
+    }
+    // As the Vibe and Codex setups, for a conversation with the legacy c8o only: the setup before each message writes the
+    // conversation's home without a viewer port, only a start leases one, and c8o.json would lose the headers of that
+    // port and of the conversation. The lease of the conversation's start gives the port back.
+    if (intValue(options.viewerDebugPort, 0, 0, 65535) < 1024 && !trim(options.claudeHome || options.agentHome).length
+        && trim(options.claudeHomeScope || options.homeScope || options.scope).toLowerCase() === "conversation"
+        && claudeLegacyCliMode(options)) {
+      var leasedViewerPort = conversationViewerDebugPort(options);
+      if (leasedViewerPort >= 1024) {
+        options.viewerDebugPort = leasedViewerPort;
+      }
     }
     var install = boolValue(options.install || options.installClaude, false);
     var installation = { attempted: false, installed: false, reused: false, method: "", package: "", steps: [] };
@@ -2199,6 +2272,9 @@
       skillProfile: options.skillProfile,
       assistantContext: options.assistantContext,
       assistantSurface: options.assistantSurface,
+      // the yaml profile gives the home the Legacy c8o, except on a gateway model (claudeLegacyCliMode)
+      editProfile: options.editProfile,
+      model: options.model || options.agentModel,
       mcpEndpoint: options.mcpEndpoint,
       claudePath: options.claudePath || options.commandPath,
       install: options.install || options.installClaude,
@@ -2278,17 +2354,21 @@
       gatewayKeyChanged = gatewayKeyChanged || serverGatewayKeyChanged(existing, "claude", options);
       // the Studio went read only, or left it: the tools the process offers change (claudeDisallowedTools)
       var readOnlyChanged = studioReadOnlyProfile(existing.skillProfile) !== (existing.studioReadOnly === true);
-      if (mcpTokenChanged || revealModeChanged || modelChanged || effortChanged || readOnlyChanged || viewerChanged || gatewayKeyChanged) {
+      // the Legacy c8o of a yaml conversation lives in the process environment (C8O_CONFIG, PATH, no other token):
+      // taking it or leaving it restarts
+      var legacyCliChanged = claudeLegacyCliMode(options) !== (existing.legacyCli === true);
+      if (legacyCliChanged || mcpTokenChanged || revealModeChanged || modelChanged || effortChanged || readOnlyChanged || viewerChanged || gatewayKeyChanged) {
         pushEvent(existing, "warning", {
           message: mcpTokenChanged
             ? "Claude Code must restart to renew its managed Convertigo MCP authorization."
+            : legacyCliChanged ? "Claude Code must restart to update the c8o command of the conversation's edit profile."
             : (revealModeChanged ? "Claude Code must restart to update Convertigo reveal mode."
               : (viewerChanged ? "Claude Code must restart to refresh the managed Playwright MCP viewer endpoint."
                 : (readOnlyChanged ? "Claude Code must restart to apply the Studio's read-only mode to its file and shell tools."
                   : (gatewayKeyChanged && !modelChanged && !effortChanged ? "Claude Code restarts with the current Tigo key."
                     : "Claude Code must restart to apply the requested model or effort.")))),
           provider: "claude",
-          reason: mcpTokenChanged ? "mcp_token_renewed" : (revealModeChanged ? "reveal_mode_changed" : (viewerChanged ? "playwright_endpoint_changed" : (readOnlyChanged ? "read_only_changed"
+          reason: mcpTokenChanged ? "mcp_token_renewed" : legacyCliChanged ? "legacy_cli_changed" : (revealModeChanged ? "reveal_mode_changed" : (viewerChanged ? "playwright_endpoint_changed" : (readOnlyChanged ? "read_only_changed"
             : (gatewayKeyChanged && !modelChanged && !effortChanged ? "gateway_key_changed" : "model_changed")))),
           previousEndpoint: activePlaywrightCdpEndpoint,
           requestedEndpoint: requestedPlaywrightCdpEndpoint
@@ -2384,6 +2464,16 @@
     }
     // per-user keys: no gateway key inherited from the engine; on a gateway model the user's key is ANTHROPIC_AUTH_TOKEN
     var userGatewayKey = applyUserGatewayKey(env, options, "claude");
+    // the Legacy c8o of a yaml conversation (claudeLegacyCliMode): C8O_CONFIG and the home's bin first on the PATH. Its
+    // commands get the whole environment of Claude Code, which gets no variable with TOKEN, KEY or SECRET in its name
+    // but the c8o token (decision of the yaml profile: the shell sees that token only).
+    var legacyCli = claudeLegacyCliMode(options);
+    var legacyCliHidden = [];
+    if (legacyCli) {
+      applyFlowCliEnvironment(env, setup.setup.claudeHome, "claude", resolveMcpEndpoint(options), options);
+      legacyCliHidden = legacyCliHiddenEnvironmentNames(env);
+      legacyCliHidden.forEach(function (name) { delete env[name]; });
+    }
     env.TERM = env.TERM || "xterm-256color";
     var cwd = normalizeDirectory(options.cwd, setup.setup.workspaceRoot, setup.setup.workspaceRoot);
     var ttlMillis = intValue(options.ttlSeconds, DEFAULT_TTL_SECONDS, 30, 86400) * 1000;
@@ -2423,6 +2513,10 @@
     entry.userGatewayKeys = userGatewayKey.on;
     entry.unsetEnv = userGatewayKey.unset;
     rememberEntryGatewayKey(entry, options);
+    // the Legacy c8o: the process does not get the Studio's variables named like a token, a key or a secret
+    entry.unsetEnv = (entry.unsetEnv || []).concat(legacyCliHidden);
+    entry.legacyCli = legacyCli;
+    entry.editProfile = legacyCli ? "yaml" : "";
     entry.serverGatewayKeyFingerprint = serverGatewayKeyFingerprint("claude", options, "");
     entry.mcpEndpoint = resolveMcpEndpoint(options);
     entry.mcpConfigFile = setup.setup.mcp && setup.setup.mcp.path ? setup.setup.mcp.path : "";
@@ -2548,6 +2642,8 @@
     restartOptions.skillProfile = entry.skillProfile;
     restartOptions.assistantContext = entry.assistantContext;
     restartOptions.assistantSurface = entry.assistantSurface;
+    // the edit profile the process was started with (its c8o and MCP header), kept by an internal restart
+    restartOptions.editProfile = trim(options.editProfile) || entry.editProfile || "";
     restartOptions.mcpEndpoint = entry.mcpEndpoint;
     restartOptions.mcpBearerTokenHandle = entry.mcpBearerTokenHandle;
     restartOptions.nocodeMcpTokenHandle = entry.nocodeMcpTokenHandle;

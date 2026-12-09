@@ -1116,7 +1116,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return "";
     }
     var ownHome = intValue(options.viewerDebugPort, 0, 0, 65535) >= 1024
-      || trim(options.vibeHomeScope || options.codexHomeScope || options.homeScope).toLowerCase() === "conversation";
+      || trim(options.vibeHomeScope || options.codexHomeScope || options.claudeHomeScope || options.homeScope).toLowerCase() === "conversation";
     return ownHome ? value : "";
   }
 
@@ -5094,8 +5094,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var LEGACY_CLI_SKILL_SLUG = "convertigo-legacy-cli";
   var LEGACY_CLI_SKILL_URI = "convertigo://skills/convertigo-legacy-cli";
   var LEGACY_CLI_MINIMUM_VERSION = "0.1.0";
-  // The agents whose Studio home gets the Legacy c8o of a yaml conversation: Vibe, and Codex (syncCodexLegacyCli).
-  var LEGACY_CLI_PROVIDERS = { vibe: true, codex: true };
+  // The agents whose Studio home gets the Legacy c8o of a yaml conversation: Vibe, Codex (syncCodexLegacyCli) and Claude
+  // (claudeLegacyCliMode, which adds its own conditions).
+  var LEGACY_CLI_PROVIDERS = { vibe: true, codex: true, claude: true };
 
   // cli/c8o.mjs of the loaded lib_ConvertigoMCP, or null when it is missing or older than LEGACY_CLI_MINIMUM_VERSION.
   function legacyCliScript() {
@@ -5264,6 +5265,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var CODEX_LEGACY_CLI_SHELL_BEGIN = "# BEGIN lib_ConvertigoAgentBridge legacy c8o shell";
   var CODEX_LEGACY_CLI_SHELL_END = "# END lib_ConvertigoAgentBridge legacy c8o shell";
   var CODEX_LEGACY_CLI_TOKEN_VARIABLE = "CONVERTIGO_MCP_TOKEN";
+
+  // The names a process with the Legacy c8o does not get, when its commands get its whole environment (Claude Code): every
+  // name with TOKEN, KEY or SECRET in it, in any casing, of the Studio's environment and of env, but the c8o token.
+  function legacyCliHiddenEnvironmentNames(env) {
+    var names = {};
+    try {
+      var iterator = System.getenv().keySet().iterator();
+      while (iterator.hasNext() === true) {
+        names[String(iterator.next())] = true;
+      }
+    } catch (_ignoreSystemEnvironment) {}
+    var extra = env || {};
+    for (var key in extra) {
+      if (Object.prototype.hasOwnProperty.call(extra, key)) {
+        names[String(key)] = true;
+      }
+    }
+    return Object.keys(names).filter(function (name) {
+      return name !== CODEX_LEGACY_CLI_TOKEN_VARIABLE && /TOKEN|KEY|SECRET/i.test(name) && !/_TOKENS$/i.test(name); // MAX_THINKING_TOKENS and the like are budgets
+    }).sort();
+  }
 
   // The names of the environment of a Codex process (the Studio's, then env over it) that its shell does not get by name
   function codexLegacyCliShellExcludes(env) {

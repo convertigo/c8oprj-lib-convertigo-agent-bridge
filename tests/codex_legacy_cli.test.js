@@ -1,6 +1,6 @@
 // The Legacy c8o for a Codex Studio conversation of the yaml edit profile (legacyCliMode "codex", syncCodexLegacyCli): its
 // CODEX_HOME gets c8o.json, bin/c8o, the convertigo-legacy-cli skill, the c8o section of AGENTS.md and a shell that keeps
-// the token for c8o; its process C8O_CONFIG and bin first on the PATH. The default profile, Claude and
+// the token for c8o; its process C8O_CONFIG and bin first on the PATH. The default profile and
 // -Dconvertigo.agent.legacyCli=false change nothing.
 // node --test tests/codex_legacy_cli.test.js
 const { test } = require("node:test");
@@ -134,7 +134,9 @@ test("a Codex Studio conversation of the yaml profile gets the Legacy c8o, under
     assert.equal(legacyCliMode("codex", LEGACY, yaml({ editProfile: "" })), false);
     assert.equal(legacyCliMode("codex", LEGACY, yaml({ editProfile: "mcp" })), false);
     assert.equal(legacyCliMode("codex", LEGACY, yaml({ userId: "u1" })), false);
-    assert.equal(legacyCliMode("claude", LEGACY, yaml()), false);
+    // Claude too, with its own conditions (tests/claude_legacy_cli.test.js); no other agent
+    assert.equal(legacyCliMode("claude", LEGACY, yaml()), true);
+    assert.equal(legacyCliMode("gemini", LEGACY, yaml()), false);
     System = { getProperty: (name) => (name === "convertigo.agent.legacyCli" ? "false" : null), getenv: () => "" };
     assert.equal(legacyCliMode("codex", LEGACY, yaml()), false);
     System = saved.System;
@@ -224,7 +226,7 @@ test("the Codex process of a yaml conversation gets C8O_CONFIG and its home's bi
     assert.equal(env.C8O_URL, "");
     const plain = applyFlowCliEnvironment({ PATH: "/usr/bin" }, home, "codex", LEGACY, yaml({ editProfile: "" }));
     assert.deepEqual(plain, { PATH: "/usr/bin" });
-    assert.deepEqual(applyFlowCliEnvironment({ PATH: "/usr/bin" }, home, "claude", LEGACY, yaml()), { PATH: "/usr/bin" });
+    assert.deepEqual(applyFlowCliEnvironment({ PATH: "/usr/bin" }, home, "gemini", LEGACY, yaml()), { PATH: "/usr/bin" });
   });
 });
 
