@@ -31,3 +31,4 @@
   ↓agent_vibe_prompt [sequences.GenericSequence]: 🗏 sequences/agent_vibe_prompt.yaml
   ↓agent_vibe_setup [sequences.GenericSequence]: 🗏 sequences/agent_vibe_setup.yaml
   ↓agent_vibe_start [sequences.GenericSequence]: 🗏 sequences/agent_vibe_start.yaml
+  ↓SymbolsCatalog [sequences.GenericSequence]: 🗏 sequences/SymbolsCatalog.yaml

@@ -1071,6 +1071,10 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   `CONVERTIGO_LLM_API_KEY_SOURCE`; clearing it goes back to the file. Never log or
   return the value. See `docs/nocode-user-keys.md`; run
   `node --test tests/gateway_key_symbol.test.js`.
+- The « Server symbols » page of the C8Oforms administration shows the `agentbridge.` symbols through the
+  private sequence `SymbolsCatalog` (`js/symbols_catalog.js`: `{ library, version, symbols }`, never a value,
+  labels and descriptions in en, fr, es, it, zh-CN). A new `agentbridge.` symbol read by the code goes into that
+  catalog; the `assistant.` ones belong to lib_ConvertigoAssistant's. Run `node --test tests/symbols_catalog.test.js`.
 - A gateway model's default effort is its own (`VIBE_MODEL_DEFAULT_THINKING`),
   else the profile's (`CONVERTIGO_LLM_GATEWAY_THINKING`), clamped to what it
   accepts: never the level the catalog session sat on.
