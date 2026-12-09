@@ -132,9 +132,10 @@ test("a Vibe Studio conversation of the yaml profile gets the Legacy c8o when li
     assert.equal(legacyCliMode("vibe", LEGACY, yaml()), true);
     // the Flow endpoint of the same engine leads to the same Convertigo MCP
     assert.equal(legacyCliMode("vibe", LEGACY.replace("/api/mcp", "/api/flow-mcp"), yaml()), true);
-    // Codex and Claude: not on
-    assert.equal(legacyCliMode("codex", LEGACY, yaml()), false);
-    assert.equal(legacyCliMode("claude", LEGACY, yaml()), false);
+    // Codex and Claude too (tests/codex_legacy_cli.test.js, tests/claude_legacy_cli.test.js); no other agent
+    assert.equal(legacyCliMode("codex", LEGACY, yaml()), true);
+    assert.equal(legacyCliMode("claude", LEGACY, yaml()), true);
+    assert.equal(legacyCliMode("gemini", LEGACY, yaml()), false);
     // the default profile and html keep the MCP tools; so does a conversation without a home of its own
     assert.equal(legacyCliMode("vibe", LEGACY, yaml({ editProfile: "" })), false);
     assert.equal(legacyCliMode("vibe", LEGACY, yaml({ editProfile: "mcp" })), false);

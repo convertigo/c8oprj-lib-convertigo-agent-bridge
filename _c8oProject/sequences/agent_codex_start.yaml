@@ -18,6 +18,7 @@ comment: Prepare a Codex CLI conversation entry. The Codex process is launched b
       agentProfile: typeof agentProfile === "undefined" ? "" : agentProfile,
       skillProfile: typeof skillProfile === "undefined" ? "" : skillProfile,
       assistantContext: typeof assistantContext === "undefined" ? "" : assistantContext,
+      editProfile: typeof editProfile === "undefined" ? "" : editProfile,
       assistantSurface: typeof assistantSurface === "undefined" ? "" : assistantSurface,
       env: typeof env === "undefined" ? "" : env,
       ttlSeconds: typeof ttlSeconds === "undefined" ? "" : ttlSeconds,
@@ -164,6 +165,9 @@ comment: Prepare a Codex CLI conversation entry. The Codex process is launched b
 ↓assistantContext [variables.RequestableVariable-1782509099764]: 
   comment: Assistant context supplied by the embedding surface, for example nocode.
   description: Assistant context supplied by the embedding surface, for example nocode.
+↓editProfile [variables.RequestableVariable-1816000000103]: 
+  comment: 'The edit profile of a Studio conversation (yaml, empty for the default MCP tools): with yaml, the c8o command of lib_ConvertigoMCP in its Codex home and the MCP header.'
+  description: 'The edit profile of a Studio conversation (yaml, empty for the default MCP tools): with yaml, the c8o command of lib_ConvertigoMCP in its Codex home and the MCP header.'
 ↓assistantSurface [variables.RequestableVariable-1782509099790]: 
   comment: Assistant surface supplied by the embedding surface, for example nocode or studio.
   description: Assistant surface supplied by the embedding surface, for example nocode or studio.

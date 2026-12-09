@@ -2062,6 +2062,18 @@
     if (boolValue(options.login || options.codexLogin, false)) {
       return C8O.agentBridge.codexLoginStart(options);
     }
+    // As the Vibe setup (0.5.0-beta.42), for a conversation with the legacy c8o only (the default profile is unchanged):
+    // the setup before each message writes the conversation's home without a viewer port, only a start leases one, and
+    // c8o.json would lose the headers of that port and of the conversation. The lease of the conversation's start gives
+    // the port back.
+    if (intValue(options.viewerDebugPort, 0, 0, 65535) < 1024 && !trim(options.codexHome || options.agentHome).length
+        && trim(options.codexHomeScope || options.homeScope).toLowerCase() === "conversation"
+        && legacyCliMode("codex", resolveMcpEndpoint(options), options)) {
+      var leasedViewerPort = conversationViewerDebugPort(options);
+      if (leasedViewerPort >= 1024) {
+        options.viewerDebugPort = leasedViewerPort;
+      }
+    }
     var install = boolValue(options.install || options.installCodex, false);
     var installation = {
       attempted: false,
@@ -2417,16 +2429,20 @@
       var requestedScope = requestedPlaywrightCdpEndpoint.length && !requestedScopeOption.length ? "conversation" : normalizeCodexHomeScope(requestedScopeOption);
       var needsViewerScopedRestart = requestedPlaywrightCdpEndpoint.length && requestedScope === "conversation" && trim(options.codexHome || options.agentHome).length === 0 && existing.home && !isConversationScopedCodexHome(existing.home.path);
       var revealModeChanged = revealModeEnabled(options, existing) !== (existing.convertigoRevealMode === true);
+      // the Legacy c8o of a yaml conversation lives in the process environment (C8O_CONFIG, PATH): taking it or leaving it restarts
+      var legacyCliChanged = legacyCliMode("codex", resolveMcpEndpoint(options), options) !== (existing.legacyCli === true);
       if ((requestedPlaywrightCdpEndpoint.length && activePlaywrightCdpEndpoint !== requestedPlaywrightCdpEndpoint)
-          || needsViewerScopedRestart || mcpTokenChanged || revealModeChanged) {
+          || needsViewerScopedRestart || mcpTokenChanged || revealModeChanged || legacyCliChanged) {
         pushEvent(existing, "warning", {
           message: mcpTokenChanged
             ? "Codex app-server must restart to renew its managed Convertigo MCP authorization."
-            : (revealModeChanged
+            : (legacyCliChanged
+              ? "Codex app-server must restart to update the c8o command of the conversation's edit profile."
+              : revealModeChanged
               ? "Codex app-server must restart to update Convertigo reveal mode."
               : "Codex app-server must restart to refresh the managed Playwright MCP viewer endpoint."),
           provider: "codex",
-          reason: mcpTokenChanged ? "mcp_token_renewed" : (revealModeChanged ? "reveal_mode_changed" : (needsViewerScopedRestart ? "playwright_requires_conversation_home" : (activePlaywrightCdpEndpoint.length ? "playwright_endpoint_changed" : "playwright_endpoint_available_after_start"))),
+          reason: mcpTokenChanged ? "mcp_token_renewed" : legacyCliChanged ? "legacy_cli_changed" : (revealModeChanged ? "reveal_mode_changed" : (needsViewerScopedRestart ? "playwright_requires_conversation_home" : (activePlaywrightCdpEndpoint.length ? "playwright_endpoint_changed" : "playwright_endpoint_available_after_start"))),
           previousEndpoint: activePlaywrightCdpEndpoint,
           requestedEndpoint: requestedPlaywrightCdpEndpoint
         });
@@ -2463,6 +2479,7 @@
       skillProfile: options.skillProfile,
       assistantContext: options.assistantContext,
       assistantSurface: options.assistantSurface,
+      editProfile: options.editProfile,
       mcpEndpoint: options.mcpEndpoint,
       codexPath: options.codexPath || options.commandPath,
       install: options.install || options.installCodex,
@@ -2532,6 +2549,13 @@
     if (nodePath.length) {
       env.PATH = nodePath + String(File.pathSeparator) + (env.PATH || String(System.getenv("PATH") || ""));
     }
+    // the Legacy c8o of a yaml conversation (syncCodexLegacyCli): C8O_CONFIG and the home's bin first on the PATH
+    var legacyCli = legacyCliMode("codex", resolveMcpEndpoint(options), options);
+    applyFlowCliEnvironment(env, setup.setup.codexHome, "codex", resolveMcpEndpoint(options), options);
+    if (legacyCli) {
+      // its shell keeps the token of c8o and no other variable named like a token, from the environment it starts with
+      syncCodexLegacyCliShell(setup.setup.codexHome, true, env);
+    }
     env.TERM = env.TERM || "xterm-256color";
     var cwd = normalizeDirectory(options.cwd, setup.setup.workspaceRoot, setup.setup.workspaceRoot);
     var ttlMillis = intValue(options.ttlSeconds, DEFAULT_TTL_SECONDS, 30, 86400) * 1000;
@@ -2578,6 +2602,8 @@
     entry.viewerCdpEndpoint = trim(options.viewerCdpEndpoint || entry.playwrightCdpEndpoint);
     entry.playwrightMcpEndpoint = trim(options.playwrightMcpEndpoint);
     entry.convertigoRevealMode = revealModeEnabled(options, null);
+    entry.legacyCli = legacyCli;
+    entry.editProfile = legacyCli ? "yaml" : "";
     entry.reasoningEffort = normalizeCodexReasoningEffort(options.reasoningEffort || options.reasoningLevel || options.modelReasoningEffort);
     entry.serviceTier = trim(options.serviceTier || options.speedTier);
     entry.baseEnv = copyEnvObject(env);
@@ -2769,6 +2795,8 @@
     runtimeOptions.skillProfile = trim(runtimeOptions.skillProfile || entry.skillProfile || entry.agentProfile);
     runtimeOptions.assistantContext = trim(runtimeOptions.assistantContext || entry.assistantContext);
     runtimeOptions.assistantSurface = trim(runtimeOptions.assistantSurface || entry.assistantSurface);
+    // the edit profile the app-server was started with (its c8o and MCP header), kept by an internal restart
+    runtimeOptions.editProfile = trim(runtimeOptions.editProfile || entry.editProfile);
     runtimeOptions.userId = trim(runtimeOptions.userId || entry.userId);
     runtimeOptions.conversationId = trim(runtimeOptions.conversationId || runtimeOptions.threadid || entry.conversationId || (entry.home && entry.home.conversationId) || entry.handle);
     runtimeOptions.threadid = trim(runtimeOptions.threadid || runtimeOptions.conversationId);
@@ -2960,6 +2988,9 @@
     env = mergeEnvObject(env, parseObject(options.env, {}));
     if (entry.home && entry.home.path) {
       env.CODEX_HOME = entry.home.path;
+      if (entry.legacyCli === true) {
+        syncCodexLegacyCliShell(entry.home.path, true, env);
+      }
     }
     env.TERM = env.TERM || "xterm-256color";
     var requestId = entry.nextRequestId++;
