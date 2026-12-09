@@ -1116,7 +1116,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return "";
     }
     var ownHome = intValue(options.viewerDebugPort, 0, 0, 65535) >= 1024
-      || trim(options.vibeHomeScope || options.homeScope).toLowerCase() === "conversation";
+      || trim(options.vibeHomeScope || options.codexHomeScope || options.homeScope).toLowerCase() === "conversation";
     return ownHome ? value : "";
   }
 
@@ -3651,6 +3651,17 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     copy.skillProfile = profile;
     copy.profile = profile;
     copy.mcpEndpoint = mcpEndpointForProfile(options, profile);
+    return carryProfileBaseOptions(copy, options);
+  }
+
+  // A copy of options keeps the conversation's own ones, never serialized nor copied by for-in: codexLegacyEditProfile
+  // reads its profile there, not the copy's (a generalist copy of a Flow conversation).
+  function carryProfileBaseOptions(copy, options) {
+    try {
+      Object.defineProperty(copy, "profileBaseOptions", { value: options && options.profileBaseOptions || options, enumerable: false });
+    } catch (e) {
+      // without defineProperty, a copy reads its own profile
+    }
     return copy;
   }
 
@@ -5083,6 +5094,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var LEGACY_CLI_SKILL_SLUG = "convertigo-legacy-cli";
   var LEGACY_CLI_SKILL_URI = "convertigo://skills/convertigo-legacy-cli";
   var LEGACY_CLI_MINIMUM_VERSION = "0.1.0";
+  // The agents whose Studio home gets the Legacy c8o of a yaml conversation: Vibe, and Codex (syncCodexLegacyCli).
+  var LEGACY_CLI_PROVIDERS = { vibe: true, codex: true };
 
   // cli/c8o.mjs of the loaded lib_ConvertigoMCP, or null when it is missing or older than LEGACY_CLI_MINIMUM_VERSION.
   function legacyCliScript() {
@@ -5101,7 +5114,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Legacy by c8o for this conversation of `provider` (see above).
   function legacyCliMode(provider, endpoint, options) {
     options = options || {};
-    if (FLOW_CLI_PROVIDERS[trim(provider).toLowerCase()] !== true) {
+    if (LEGACY_CLI_PROVIDERS[trim(provider).toLowerCase()] !== true) {
       return false;
     }
     if (trim(System.getProperty("convertigo.agent.legacyCli")).toLowerCase() === "false") {
@@ -5185,6 +5198,34 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       : next.substring(0, skillsMatch.index) + "enabled_skills = " + tomlArray(wanted) + next.substring(skillsMatch.index + skillsMatch[0].length);
   }
 
+  // c8o.json, bin/c8o (and c8o.cmd) and the convertigo-legacy-cli skill of a home whose conversation has the Legacy c8o,
+  // or that skill taken away (c8o.json and the launchers stay: a Vibe home shares them with the Flow c8o).
+  function writeLegacyCliFiles(home, enabled, mcpEndpoint, options, report) {
+    var skillDir = new File(new File(home, "skills"), LEGACY_CLI_SKILL_SLUG);
+    if (enabled) {
+      var bin = new File(home, "bin");
+      var files = [new File(home, FLOW_CLI_CONFIG_FILE), new File(bin, "c8o"), new File(bin, "c8o.cmd")];
+      var script = filePath(legacyCliScript()), node = flowCliNode(options);
+      var contents = [legacyCliConfig(mcpEndpoint, options),
+        "#!/bin/sh\n# c8o of lib_ConvertigoMCP, written by the Convertigo agent bridge\nexec \"" + node + "\" \"" + script + "\" \"$@\"\n",
+        "@echo off\r\nrem c8o of lib_ConvertigoMCP, written by the Convertigo agent bridge\r\n\"" + node + "\" \"" + script + "\" %*\r\n"];
+      ensureDirectory(bin);
+      for (var i = 0; i < files.length; i++) {
+        var write = writeManagedTextFile(files[i], contents[i], false);
+        (write.status === "unchanged" ? report.reused : report.copied).push(String(files[i].getName()));
+      }
+      files[1].setExecutable(true, false);
+      var skill = writeManagedTextFile(new File(skillDir, "SKILL.md"), legacyCliSkillText(), false);
+      (skill.status === "unchanged" ? report.reused : report.copied).push("skills/" + LEGACY_CLI_SKILL_SLUG + "/SKILL.md");
+    } else if (skillDir.exists()) {
+      var removed = [], errors = [];
+      deleteDirectoryTree(skillDir, removed, errors);
+      if (errors.length) {
+        throw new Error("Unable to remove the c8o skill: " + JSON.stringify(errors));
+      }
+    }
+  }
+
   // The Legacy c8o files of a home (legacyCliMode), or its skill taken away; after syncVibeFlowCli, which keeps the shared
   // c8o.json and launchers for it. The instructions are the edit profile's section (syncVibeEditProfile).
   function syncVibeLegacyCli(options, vibeHome, mcpEndpoint, report) {
@@ -5194,29 +5235,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     var enabled = legacyCliMode("vibe", mcpEndpoint, options);
     try {
-      var skillDir = new File(new File(vibeHome, "skills"), LEGACY_CLI_SKILL_SLUG);
-      if (enabled) {
-        var bin = new File(vibeHome, "bin");
-        var files = [new File(vibeHome, FLOW_CLI_CONFIG_FILE), new File(bin, "c8o"), new File(bin, "c8o.cmd")];
-        var script = filePath(legacyCliScript()), node = flowCliNode(options);
-        var contents = [legacyCliConfig(mcpEndpoint, options),
-          "#!/bin/sh\n# c8o of lib_ConvertigoMCP, written by the Convertigo agent bridge\nexec \"" + node + "\" \"" + script + "\" \"$@\"\n",
-          "@echo off\r\nrem c8o of lib_ConvertigoMCP, written by the Convertigo agent bridge\r\n\"" + node + "\" \"" + script + "\" %*\r\n"];
-        ensureDirectory(bin);
-        for (var i = 0; i < files.length; i++) {
-          var write = writeManagedTextFile(files[i], contents[i], false);
-          (write.status === "unchanged" ? report.reused : report.copied).push(String(files[i].getName()));
-        }
-        files[1].setExecutable(true, false);
-        var skill = writeManagedTextFile(new File(skillDir, "SKILL.md"), legacyCliSkillText(), false);
-        (skill.status === "unchanged" ? report.reused : report.copied).push("skills/" + LEGACY_CLI_SKILL_SLUG + "/SKILL.md");
-      } else if (skillDir.exists()) {
-        var removed = [], errors = [];
-        deleteDirectoryTree(skillDir, removed, errors);
-        if (errors.length) {
-          throw new Error("Unable to remove the c8o skill: " + JSON.stringify(errors));
-        }
-      }
+      writeLegacyCliFiles(vibeHome, enabled, mcpEndpoint, options, report);
       var configFile = new File(vibeHome, "config.toml");
       if (configFile.isFile()) {
         var config = String(readTextFile(configFile));
@@ -5236,6 +5255,102 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       report.message = "Unable to install the legacy c8o command in the Vibe home";
     }
     return report;
+  }
+
+  // The shell of a Codex home with the Legacy c8o: c8o reads the token of its process (CONVERTIGO_MCP_TOKEN), which the
+  // default exclusions of Codex (names with KEY, SECRET or TOKEN) take out of its commands' environment. Only *KEY* and
+  // *SECRET* stay out, as for a Vibe shell that sees its process environment.
+  var CODEX_LEGACY_CLI_SHELL_BEGIN = "# BEGIN lib_ConvertigoAgentBridge legacy c8o shell";
+  var CODEX_LEGACY_CLI_SHELL_END = "# END lib_ConvertigoAgentBridge legacy c8o shell";
+
+  function mergeCodexLegacyCliShell(text, enabled) {
+    // the block, its markers apart (another patch of config.toml can take a marker with the table before it) and the
+    // table it adds, as written; a shell_environment_policy of the user's (table, dotted keys or inline) is kept
+    var managed = ["[shell_environment_policy]", 'inherit = "all"', "ignore_default_excludes = true",
+      'exclude = ["*KEY*", "*SECRET*"]'].join("\n");
+    var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    if (enabled && source.indexOf(managed) >= 0) {
+      // already there, its markers or not (another patch moves tables after it): left where it is, config.toml unchanged
+      return source;
+    }
+    var without = source.split(CODEX_LEGACY_CLI_SHELL_BEGIN + "\n").join("").split(CODEX_LEGACY_CLI_SHELL_END + "\n").join("")
+      .split(CODEX_LEGACY_CLI_SHELL_BEGIN).join("").split(CODEX_LEGACY_CLI_SHELL_END).join("")
+      .split(managed + "\n").join("").split(managed).join("");
+    if (without !== source) {
+      without = without.replace(/\n{3,}/g, "\n\n").replace(/\n+$/, "\n");
+    }
+    if (!enabled || /^\s*(?:\[shell_environment_policy\]|shell_environment_policy\s*[.=])/m.test(without)) {
+      return without;
+    }
+    return without.replace(/\n*$/, "\n\n") + [CODEX_LEGACY_CLI_SHELL_BEGIN, managed, CODEX_LEGACY_CLI_SHELL_END, ""].join("\n");
+  }
+
+
+  // The Legacy c8o of a Codex conversation of the yaml profile (legacyCliMode "codex"), after setupCodexStudio: the files
+  // of writeLegacyCliFiles in its CODEX_HOME, the edit profile section of AGENTS.md and the shell environment that keeps
+  // the token for c8o; all taken away otherwise. Its process gets C8O_CONFIG and bin on the PATH (applyFlowCliEnvironment).
+  function syncCodexLegacyCli(options, homePath, mcpEndpoint, report) {
+    options = options || {};
+    var home = trim(homePath);
+    if (report.ok !== true || !home.length || boolValue(options.dryRun, false)) {
+      return report;
+    }
+    var enabled = legacyCliMode("codex", mcpEndpoint, options);
+    try {
+      var codexHome = new File(home);
+      writeLegacyCliFiles(codexHome, enabled, mcpEndpoint, options, report);
+      // a Codex home has no AGENTS.md of its own: the yaml profile writes one with its section, taken away with it
+      var agentsFile = new File(codexHome, "AGENTS.md");
+      var hadAgents = agentsFile.isFile();
+      var agents = hadAgents ? String(readTextFile(agentsFile)).replace(/\r\n?/g, "\n") : "";
+      var cliRoot = enabled && !resolveProjectIdOption(options).length ? cliProjectsRoot(options) : "";
+      var section = enabled ? codexLegacyCliSection(vibeEditProfileSection("yaml", editProfileProjects(options), true, cliRoot)) : "";
+      var ownAgents = trim(mergeVibeEditProfileAgents(agents, "")).length > 0;
+      var mergedAgents = ownAgents ? mergeVibeEditProfileAgents(agents, section)
+        : (section.length ? section.replace(/\s+$/, "") + "\n" : (agents.indexOf(VIBE_EDIT_PROFILE_HEADING) >= 0 ? "" : agents));
+      if (!trim(mergedAgents).length && agents.indexOf(VIBE_EDIT_PROFILE_HEADING) >= 0) {
+        if (!agentsFile["delete"]()) {
+          // a file that cannot go is left empty: Codex reads no instruction from it
+          writeTextFile(agentsFile, "");
+        }
+        report.generated.push("AGENTS.md (legacy c8o removed)");
+      } else if (mergedAgents !== agents) {
+        writeTextFile(agentsFile, mergedAgents);
+        report.generated.push("AGENTS.md (" + (enabled ? "legacy c8o" : "legacy c8o removed") + ")");
+      }
+      var configFile = new File(codexHome, "config.toml");
+      if (configFile.isFile()) {
+        var config = String(readTextFile(configFile));
+        var merged = mergeCodexLegacyCliShell(config, enabled);
+        if (merged !== config.replace(/\r\n?/g, "\n")) {
+          writeTextFile(configFile, merged);
+          report.generated.push("config.toml (" + (enabled ? "legacy c8o shell" : "legacy c8o shell removed") + ")");
+        }
+      }
+      report.legacyCli = enabled;
+    } catch (e) {
+      report.ok = false;
+      report.legacyCli = false;
+      report.error = String(e);
+      report.message = "Unable to install the legacy c8o command in the Codex home";
+    }
+    return report;
+  }
+
+  // "yaml" for a Codex conversation that has the Legacy c8o (legacyCliMode on the conversation's own options, not on a
+  // copy for another profile), "" otherwise: the switch off, no c8o, html or the default profile add no header.
+  function codexLegacyEditProfile(options) {
+    var base = options && options.profileBaseOptions || options || {};
+    return legacyCliMode("codex", resolveMcpEndpoint(base), base) ? "yaml" : "";
+  }
+
+  // The yaml section of a Vibe home, for Codex: its file tool is apply_patch, and nothing confines its paths but the rule.
+  function codexLegacyCliSection(section) {
+    return String(section)
+      .replace("- The `Convertigo` MCP tools are not offered here. The reading and testing ones",
+        "- Do not use the `Convertigo` MCP tools in this conversation (the server refuses those that change a project). The reading and testing ones")
+      .replace("- Your file tools (`write_file`, `edit`) write only ", "- Write only ")
+      .replace("; any other path is refused.", ".");
   }
 
   // The shell of the Vibe `bash` tool in a Studio home. Without one, Vibe runs the first of zsh, bash and sh found on
@@ -7337,6 +7452,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       ? '"X-Convertigo-Reveal-Mode" = "true"'
       : "";
     var noLogHeaderEntry = '"X-Convertigo-No-Log" = "true"';
+    // the yaml profile of a Codex conversation with the Legacy c8o: the server refuses the tools that change a project
+    var editProfileHeaderEntry = codexLegacyEditProfile(options).length
+      ? '"' + EDIT_PROFILE_HEADER + '" = "' + codexLegacyEditProfile(options) + '"' : "";
     var viewerDebugPort = intValue(options.viewerDebugPort, 0, 0, 65535);
     var viewerDebugPortHeaderEntry = viewerDebugPort >= 1024
       ? '"X-Convertigo-Viewer-Debug-Port" = "' + tomlEscape(String(viewerDebugPort)) + '"'
@@ -7425,6 +7543,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       } else if (revealModePattern.test(body)) {
         body = body.replace(revealModePattern, "");
         body = body.replace(/^\s*,\s*|\s*,\s*$/g, "").replace(/\s*,\s*,\s*/g, ", ");
+      }
+      var editProfilePattern = /(["']X-Convertigo-Edit-Profile["']\s*=\s*)["'][^"']*["']/;
+      if (editProfileHeaderEntry.length) {
+        body = editProfilePattern.test(body) ? body.replace(editProfilePattern, editProfileHeaderEntry)
+          : (body.length ? body + ", " + editProfileHeaderEntry : editProfileHeaderEntry);
+      } else if (editProfilePattern.test(body)) {
+        body = body.replace(editProfilePattern, "").replace(/^\s*,\s*|\s*,\s*$/g, "").replace(/\s*,\s*,\s*/g, ", ");
       }
       if (mcpSessionCookieHeaderEntry.length) {
         if (mcpSessionCookiePattern.test(body)) {
@@ -7840,6 +7965,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         next[key] = options[key];
       }
     }
+    carryProfileBaseOptions(next, options);
     if (!boolValue(options.dryRun, false)) {
       var serverName = managedMcpServerName(options);
       next.mcpSessionCookie = refreshMcpSessionCookie(
@@ -8116,7 +8242,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (normalizeProvider(provider) === "codex") {
       var codexReport;
       if (normalizeSkillProfile(options) !== "nocode") {
-        codexReport = setupCodexStudio(options, homePath);
+        // the Legacy c8o of a yaml conversation (legacyCliMode "codex"), or its removal
+        codexReport = syncCodexLegacyCli(options, homePath, resolveMcpEndpoint(options), setupCodexStudio(options, homePath));
       } else {
         codexReport = setupCodexGeneralist(options, homePath, resolveMcpEndpoint(options));
       }
