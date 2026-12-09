@@ -16739,10 +16739,19 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var VIBE_BROWSER_PROOF_TOOL = /^(?:mcp_)?playwright[._\-]browser_(?:snapshot|evaluate|take_screenshot|click|navigate)/i;
   var VIBE_BROWSER_PROOF_CODE = /\bmcp_playwright\s*\.\s*browser_(?:snapshot|evaluate|take_screenshot|click|navigate)\b/;
   var VIBE_LETTER = "A-Za-z\\u00C0-\\u017F";
-  // A claim that the work is done (French or English), as whole words.
-  var VIBE_SUCCESS_CLAIM = new RegExp("(?:^|[^" + VIBE_LETTER + "])(corrig\\u00e9e?s?|r\\u00e9solue?s?|r\\u00e9gl\\u00e9e?s?|fonctionnent|fonctionne"
+  // A word of a claim stops at anything but a letter, a digit or _ (created_at, done_flag are not claims).
+  var VIBE_CLAIM_WORD = VIBE_LETTER + "0-9_";
+  // A claim that the work is done (French or English), as whole words. The words that say a change was made (terminé,
+  // c'est fait, ajouté, créé, mis à jour, done, added, updated...) count too: ACOSS's Studio ended a turn on three UI
+  // changes nothing had shown, with none of the first words, so it was not asked to prove them (feedback group 4147ed1b,
+  // 29/11). A noun or a plan ("la mise à jour", "je vais mettre en place") is not a claim.
+  var VIBE_SUCCESS_CLAIM = new RegExp("(?:^|[^" + VIBE_CLAIM_WORD + "])(corrig\\u00e9e?s?|r\\u00e9solue?s?|r\\u00e9gl\\u00e9e?s?|fonctionnent|fonctionne"
     + "|fonctionnelle?s?|op\\u00e9rationnelle?s?|build (?:ok|r\\u00e9ussie?|termin\\u00e9e?|pass\\u00e9e?)|compilation r\\u00e9ussie|c['\\u2019]est bon|tout est bon"
-    + "|fixed|resolved|works|working|build (?:ok|succeeded|successful|passed|passes)|builds successfully)(?=$|[^" + VIBE_LETTER + "])", "gi");
+    + "|termin\\u00e9e?s?|c['\\u2019]est fait|tout est fait|ajout\\u00e9e?s?|cr\\u00e9\\u00e9e?s?|modifi\\u00e9e?s?|impl\\u00e9ment\\u00e9e?s?"
+    + "|appliqu\\u00e9e?s?|int\\u00e9gr\\u00e9e?s?|publi\\u00e9e?s?|d\\u00e9ploy\\u00e9e?s?|effectu\\u00e9e?s?|r\\u00e9alis\\u00e9e?s?|mis \\u00e0 jour"
+    + "|(?:est|sont|a \\u00e9t\\u00e9|ont \\u00e9t\\u00e9|bien) mises? \\u00e0 jour|(?:est|sont) (?:maintenant |d\\u00e9sormais |bien )?en place"
+    + "|fixed|resolved|works|working|build (?:ok|succeeded|successful|passed|passes)|builds successfully"
+    + "|done|completed|added|created|updated|implemented|applied|published|deployed|(?:is|are) (?:now )?in place|all set)(?=$|[^" + VIBE_CLAIM_WORD + "])", "gi");
   // A negation just before the claim ("ne fonctionne pas", "not working", "doesn't work"): no claim.
   var VIBE_NEGATED_CLAIM = /(?:(?:^|[^A-Za-z\u00C0-\u017F])(?:ne|n['\u2019]|pas|plus|not|no|never|jamais)|n['\u2019]t)\s+(?:\S+\s+)?$/i;
   // The answer already says some changes are not verified.
