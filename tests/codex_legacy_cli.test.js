@@ -276,3 +276,69 @@ test("the shell block goes even when another patch took its first marker, and a 
     assert.equal(mergeCodexLegacyCliShell(own, true), own, own);
   }
 });
+
+// A Studio environment (System.getenv()) with these names, as the keys of a java.util.Map
+function studioEnvironment(names) {
+  const map = { keySet: () => ({ iterator: () => { let i = 0; return { hasNext: () => i < names.length, next: () => names[i++] }; } }) };
+  return { getProperty: () => null, getenv: (name) => (name === undefined ? map : "") };
+}
+const STUDIO_NAMES = ["PATH", "HOME", "CONVERTIGO_MCP_TOKEN", "STUDIO_GITHUB_TOKEN", "ci_token", "FAKE_API_KEY", "TOKEN_SECRET"];
+
+test("the shell of a yaml conversation keeps the token of c8o by its exact name and no other variable named like a token", () => {
+  withCli(true, (tmp) => {
+    System = studioEnvironment(STUDIO_NAMES);
+    const home = codexHome(tmp);
+    syncCodexLegacyCli(yaml(), home, LEGACY, report());
+    const read = () => fs.readFileSync(path.join(home, "config.toml"), "utf8");
+    assert.match(read(), /\nexclude = \["\*KEY\*", "\*SECRET\*", "STUDIO_GITHUB_TOKEN", "ci_token"\]\n/);
+    assert.doesNotMatch(read(), /CONVERTIGO_MCP_TOKEN|\*TOKEN\*/);
+    // at the start, the environment of the Codex process: its own variables over the Studio's
+    const env = { CONVERTIGO_MCP_TOKEN: "t", AGENT_RUN_TOKEN: "r", PATH: "/usr/bin" };
+    assert.equal(syncCodexLegacyCliShell(home, true, env), true);
+    assert.match(read(), /\nexclude = \["\*KEY\*", "\*SECRET\*", "AGENT_RUN_TOKEN", "STUDIO_GITHUB_TOKEN", "ci_token"\]\n/);
+    assert.equal((read().match(/\[shell_environment_policy\]/g) || []).length, 1, "one table");
+    assert.equal(syncCodexLegacyCliShell(home, true, env), false, "the next start with the same environment writes nothing");
+    // a setup alone (the Studio's environment) keeps the names of the start: config.toml unchanged
+    assert.deepEqual(syncCodexLegacyCli(yaml(), home, LEGACY, report()).generated, []);
+    assert.match(read(), /"AGENT_RUN_TOKEN", "STUDIO_GITHUB_TOKEN", "ci_token"\]\n/);
+    // another casing of the c8o token is never excluded (Codex patterns ignore the case)
+    assert.equal(syncCodexLegacyCliShell(home, true, { convertigo_mcp_token: "x" }), false);
+    assert.doesNotMatch(read(), /convertigo_mcp_token/i);
+    // the default profile takes the block away, whatever names it excluded
+    syncCodexLegacyCli(yaml({ editProfile: "" }), home, LEGACY, report());
+    assert.doesNotMatch(read(), /shell_environment_policy|lib_ConvertigoAgentBridge legacy c8o shell/);
+  });
+});
+
+// Codex itself (when this machine has it): its shell gets the token of c8o, and no other token, key or secret
+const codexBinary = (() => {
+  for (const dir of String(process.env.PATH || "").split(path.delimiter)) {
+    const candidate = path.join(dir, "codex");
+    if (dir.length && fs.existsSync(candidate)) return candidate;
+  }
+  return "";
+})();
+test("Codex gives the shell of a yaml conversation the token of c8o and no other variable named like a token, key or secret",
+  { skip: codexBinary.length ? false : "no codex on this machine" }, () => {
+    const { spawnSync } = require("node:child_process");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "legacy-cli-codex-"));
+    const home = path.join(tmp, "codex-home");
+    fs.mkdirSync(home);
+    System = studioEnvironment(STUDIO_NAMES);
+    try {
+      fs.writeFileSync(path.join(home, "config.toml"),
+        mergeCodexLegacyCliShell('preferred_auth_method = "chat"\n', true, codexLegacyCliShellExcludes({ PLAIN: "1" })));
+    } finally {
+      System = saved.System;
+    }
+    const env = { PATH: path.dirname(process.execPath) + ":/usr/bin:/bin", HOME: tmp, CODEX_HOME: home, PLAIN: "1",
+      CONVERTIGO_MCP_TOKEN: "c8o-token-of-the-test", STUDIO_GITHUB_TOKEN: "x", ci_token: "y", FAKE_API_KEY: "k", TOKEN_SECRET: "s" };
+    const run = spawnSync(codexBinary, ["sandbox", "--", process.execPath, "-e",
+      "process.stdout.write(JSON.stringify({ names: Object.keys(process.env), token: process.env.CONVERTIGO_MCP_TOKEN }))"],
+      { env, encoding: "utf8", timeout: 60000 });
+    assert.equal(run.status, 0, run.stderr);
+    const seen = JSON.parse(run.stdout);
+    assert.equal(seen.token, "c8o-token-of-the-test", "c8o reads its token");
+    assert.ok(seen.names.includes("PLAIN"));
+    assert.deepEqual(seen.names.filter((name) => /TOKEN|KEY|SECRET/i.test(name)), ["CONVERTIGO_MCP_TOKEN"]);
+  });

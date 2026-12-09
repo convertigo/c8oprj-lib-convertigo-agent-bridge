@@ -5257,25 +5257,71 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return report;
   }
 
-  // The shell of a Codex home with the Legacy c8o: c8o reads the token of its process (CONVERTIGO_MCP_TOKEN), which the
-  // default exclusions of Codex (names with KEY, SECRET or TOKEN) take out of its commands' environment. Only *KEY* and
-  // *SECRET* stay out, as for a Vibe shell that sees its process environment.
+  // The shell of a Codex home with the Legacy c8o: Codex gives its commands its whole process environment. Among the
+  // variables named like a token, a key or a secret, only the token c8o reads (CONVERTIGO_MCP_TOKEN, by its exact name)
+  // stays: *KEY* and *SECRET* go out by pattern, the other names with TOKEN by their exact names (the patterns of Codex
+  // have no negation), listed from the environment the Codex process starts with.
   var CODEX_LEGACY_CLI_SHELL_BEGIN = "# BEGIN lib_ConvertigoAgentBridge legacy c8o shell";
   var CODEX_LEGACY_CLI_SHELL_END = "# END lib_ConvertigoAgentBridge legacy c8o shell";
+  var CODEX_LEGACY_CLI_TOKEN_VARIABLE = "CONVERTIGO_MCP_TOKEN";
 
-  function mergeCodexLegacyCliShell(text, enabled) {
+  // The names of the environment of a Codex process (the Studio's, then env over it) that its shell does not get by name
+  function codexLegacyCliShellExcludes(env) {
+    var names = {};
+    try {
+      var iterator = System.getenv().keySet().iterator();
+      while (iterator.hasNext() === true) {
+        names[String(iterator.next())] = true;
+      }
+    } catch (_ignoreSystemEnvironment) {}
+    var extra = env || {};
+    for (var key in extra) {
+      if (Object.prototype.hasOwnProperty.call(extra, key)) {
+        names[String(key)] = true;
+      }
+    }
+    return Object.keys(names).filter(function (name) {
+      // the patterns of Codex ignore the case: another casing of the c8o token would take it away too
+      return name.toUpperCase() !== CODEX_LEGACY_CLI_TOKEN_VARIABLE && /TOKEN/i.test(name) && !/KEY|SECRET/i.test(name);
+    }).sort();
+  }
+
+  function codexLegacyCliShellTable(excludes) {
+    var patterns = ["*KEY*", "*SECRET*"].concat(excludes || []);
+    return ["[shell_environment_policy]", 'inherit = "all"', "ignore_default_excludes = true",
+      "exclude = [" + patterns.map(function (pattern) { return JSON.stringify(String(pattern)); }).join(", ") + "]"].join("\n");
+  }
+
+  function mergeCodexLegacyCliShell(text, enabled, excludes) {
     // the block, its markers apart (another patch of config.toml can take a marker with the table before it) and the
-    // table it adds, as written; a shell_environment_policy of the user's (table, dotted keys or inline) is kept
-    var managed = ["[shell_environment_policy]", 'inherit = "all"', "ignore_default_excludes = true",
-      'exclude = ["*KEY*", "*SECRET*"]'].join("\n");
+    // table it adds, whatever names it excluded; a shell_environment_policy of the user's (table, dotted keys or inline)
+    // is kept
     var source = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
-    if (enabled && source.indexOf(managed) >= 0) {
+    var managedTables = /\[shell_environment_policy\]\ninherit = "all"\nignore_default_excludes = true\nexclude = \["\*KEY\*", "\*SECRET\*"(?:, "(?:[^"\\\n]|\\.)*")*\]\n?/g;
+    if (enabled) {
+      // the names the table already excludes stay: a setup (the Studio's environment) never shortens the list of the
+      // start before it (the environment of the Codex process), and config.toml does not change between them
+      var names = {};
+      (excludes || []).forEach(function (name) { names[String(name)] = true; });
+      (source.match(managedTables) || []).forEach(function (table) {
+        (table.slice(table.indexOf("exclude = [")).match(/"(?:[^"\\\n]|\\.)*"/g) || []).slice(2).forEach(function (quoted) {
+          try {
+            names[String(JSON.parse(quoted))] = true;
+          } catch (_ignoreName) {}
+        });
+      });
+      excludes = Object.keys(names).filter(function (name) {
+        return name.toUpperCase() !== CODEX_LEGACY_CLI_TOKEN_VARIABLE;
+      }).sort();
+    }
+    var managed = codexLegacyCliShellTable(excludes);
+    if (enabled && source.indexOf(managed + "\n") >= 0 && (source.match(managedTables) || []).length === 1) {
       // already there, its markers or not (another patch moves tables after it): left where it is, config.toml unchanged
       return source;
     }
     var without = source.split(CODEX_LEGACY_CLI_SHELL_BEGIN + "\n").join("").split(CODEX_LEGACY_CLI_SHELL_END + "\n").join("")
       .split(CODEX_LEGACY_CLI_SHELL_BEGIN).join("").split(CODEX_LEGACY_CLI_SHELL_END).join("")
-      .split(managed + "\n").join("").split(managed).join("");
+      .replace(managedTables, "");
     if (without !== source) {
       without = without.replace(/\n{3,}/g, "\n\n").replace(/\n+$/, "\n");
     }
@@ -5285,6 +5331,23 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return without.replace(/\n*$/, "\n\n") + [CODEX_LEGACY_CLI_SHELL_BEGIN, managed, CODEX_LEGACY_CLI_SHELL_END, ""].join("\n");
   }
 
+
+  // The shell block of config.toml in a Codex home, for the environment its Codex process starts with (env over the
+  // Studio's): written at the setup, then again at the start with the process environment. True when config.toml changed.
+  function syncCodexLegacyCliShell(codexHome, enabled, env) {
+    var home = trim(codexHome);
+    var configFile = home.length ? new File(home, "config.toml") : null;
+    if (!configFile || !configFile.isFile()) {
+      return false;
+    }
+    var config = String(readTextFile(configFile));
+    var merged = mergeCodexLegacyCliShell(config, enabled, enabled ? codexLegacyCliShellExcludes(env) : []);
+    if (merged === config.replace(/\r\n?/g, "\n")) {
+      return false;
+    }
+    writeTextFile(configFile, merged);
+    return true;
+  }
 
   // The Legacy c8o of a Codex conversation of the yaml profile (legacyCliMode "codex"), after setupCodexStudio: the files
   // of writeLegacyCliFiles in its CODEX_HOME, the edit profile section of AGENTS.md and the shell environment that keeps
@@ -5318,14 +5381,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         writeTextFile(agentsFile, mergedAgents);
         report.generated.push("AGENTS.md (" + (enabled ? "legacy c8o" : "legacy c8o removed") + ")");
       }
-      var configFile = new File(codexHome, "config.toml");
-      if (configFile.isFile()) {
-        var config = String(readTextFile(configFile));
-        var merged = mergeCodexLegacyCliShell(config, enabled);
-        if (merged !== config.replace(/\r\n?/g, "\n")) {
-          writeTextFile(configFile, merged);
-          report.generated.push("config.toml (" + (enabled ? "legacy c8o shell" : "legacy c8o shell removed") + ")");
-        }
+      if (syncCodexLegacyCliShell(home, enabled, parseObject(options.env, {}))) {
+        report.generated.push("config.toml (" + (enabled ? "legacy c8o shell" : "legacy c8o shell removed") + ")");
       }
       report.legacyCli = enabled;
     } catch (e) {

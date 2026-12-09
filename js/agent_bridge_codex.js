@@ -2552,6 +2552,10 @@
     // the Legacy c8o of a yaml conversation (syncCodexLegacyCli): C8O_CONFIG and the home's bin first on the PATH
     var legacyCli = legacyCliMode("codex", resolveMcpEndpoint(options), options);
     applyFlowCliEnvironment(env, setup.setup.codexHome, "codex", resolveMcpEndpoint(options), options);
+    if (legacyCli) {
+      // its shell keeps the token of c8o and no other variable named like a token, from the environment it starts with
+      syncCodexLegacyCliShell(setup.setup.codexHome, true, env);
+    }
     env.TERM = env.TERM || "xterm-256color";
     var cwd = normalizeDirectory(options.cwd, setup.setup.workspaceRoot, setup.setup.workspaceRoot);
     var ttlMillis = intValue(options.ttlSeconds, DEFAULT_TTL_SECONDS, 30, 86400) * 1000;
@@ -2984,6 +2988,9 @@
     env = mergeEnvObject(env, parseObject(options.env, {}));
     if (entry.home && entry.home.path) {
       env.CODEX_HOME = entry.home.path;
+      if (entry.legacyCli === true) {
+        syncCodexLegacyCliShell(entry.home.path, true, env);
+      }
     }
     env.TERM = env.TERM || "xterm-256color";
     var requestId = entry.nextRequestId++;
