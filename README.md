@@ -1405,3 +1405,17 @@ the agent does not spend a step on that call. The text is built once per
 contract version under `<agents>/nocode/contract-core/` and reused as is, so
 every conversation gets the same bytes. Set the global symbol
 `assistant.nocode.contract_preload` to `false` to leave it out.
+
+## Server symbols page of C8Oforms
+
+The « Server symbols » page of the C8Oforms administration shows the
+`agentbridge.` global symbols with a label, a description, a default and who
+may change each one. C8Oforms calls the private sequence `SymbolsCatalog` on
+the server, only when this project is loaded. It takes no variable and answers
+`{ library, version, symbols }`, never a value; the entries are in
+`js/symbols_catalog.js` (labels and descriptions in English, French, Spanish,
+Italian and Simplified Chinese). The `assistant.` symbols this project reads
+(`assistant.agents.directory`, `assistant.nocode.contract_preload`) are
+described by lib_ConvertigoAssistant, whose prefix they carry. A new
+`agentbridge.` symbol read by the code must be added there:
+`tests/symbols_catalog.test.js` fails otherwise.

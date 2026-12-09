@@ -8,6 +8,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const OWN_CHECK = ['agent_quota', 'agent_session_metrics'];
+// Private sequences: called inside the engine only (C8Oforms' Server symbols page calls SymbolsCatalog), never over HTTP
+const PRIVATE = ['SymbolsCatalog'];
 
 class EngineException extends Error {}
 
@@ -67,6 +69,12 @@ test('every Public sequence checks its caller first; the two others keep their o
     const yaml = fs.readFileSync(path.join(dir, name + '.yaml'), 'utf8');
     if (OWN_CHECK.includes(name)) {
       assert.match(yaml, /Role\.WEB_ADMIN/, name);
+      continue;
+    }
+    // a sequence without a caller check is one of the reviewed Private ones, and stays Private
+    if (PRIVATE.includes(name) || /^accessibility: Private$/m.test(yaml)) {
+      assert.ok(PRIVATE.includes(name), name + ' is Private: review it and list it in PRIVATE');
+      assert.match(yaml, /^accessibility: Private$/m, name + ' must stay Private');
       continue;
     }
     assert.match(yaml, /^    '?include\("js\/vibe_agent_bridge\.js"\);\n    C8O\.agentBridge\.requireCaller\(\);\n/m, name);

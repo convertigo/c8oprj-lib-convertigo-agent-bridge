@@ -1,0 +1,47 @@
+accessibility: Private
+comment: 'Internal only: the part of lib_ConvertigoAgentBridge in the catalog of the "Server symbols" page of C8Oforms (Administration), called by C8Oforms on the server when this project is loaded. Answers library, version and symbols: the global symbols under agentbridge. that the agents of Tigo read on a server, each with its topic, type, default written in the code, level (app or server), effect, readers, label and description in five languages (js/symbols_catalog.js). Never the value of a symbol.'
+includeResponseElement: false
+responseTimeout: 30
+↓Catalog [steps.SimpleStep-1797100000101]: 
+  expression: |
+    include("js/symbols_catalog.js");
+    var catalog = C8O.agentBridgeSymbolsCatalog.build(context.project.getVersion());
+↓library [steps.JsonToXmlStep-1797100000103]: 
+  jsonObject: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: JS
+        - →→: catalog.library
+  key: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: PLAIN
+        - →→: library
+↓version [steps.JsonToXmlStep-1797100000105]: 
+  jsonObject: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: JS
+        - →→: catalog.version
+  key: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: PLAIN
+        - →→: version
+↓symbols [steps.JsonToXmlStep-1797100000107]: 
+  jsonObject: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: JS
+        - →→: catalog.symbols
+  key: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: PLAIN
+        - →→: symbols
