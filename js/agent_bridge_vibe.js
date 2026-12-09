@@ -1397,6 +1397,8 @@
     }
     // a model or effort asked while a turn ran: applied now, before the turn (configureVibeSession refuses during one)
     applyDeferredVibeSessionConfig(entry);
+    // the model of this turn, and a refusal noted since, for the MCP's verifier and image-describe
+    publishConversationVisionModel(entry);
 
     try {
       entry.mcpLostFailures = 0;
