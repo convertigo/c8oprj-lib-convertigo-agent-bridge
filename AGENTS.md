@@ -103,9 +103,9 @@ same context.
 - Always retain loopback hosts in child `NO_PROXY`, even with the engine proxy
   disabled. Failed PAC resolution must stop before spawning a network process.
   Gateway model discovery uses the engine HTTP client and the same proxy helper.
-- The managed Vibe runtime is the 3.1 line: installs ask pip for
-  `mistral-vibe>=3.1.0,<3.2` (MANAGED_VIBE_LINE, MANAGED_VIBE_MINIMUM); generated configs
-  enable the system trust store. Cover proxy changes with
+- The managed Vibe runtime is the 3.2 line from 3.2.2: installs ask pip for
+  `mistral-vibe>=3.2.2,<3.3` (MANAGED_VIBE_LINE, MANAGED_VIBE_MINIMUM); generated configs
+  enable the system trust store and turn telemetry off (see "Vibe 3.2 runtime"). Cover proxy changes with
   `node --test tests/proxy_transport.test.js` and preserve cached model fallback.
 - Refresh model capabilities from the installed CLI after setup. A runtime
   update affects new agent processes/conversations; an already running process
@@ -838,7 +838,9 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   a refused turn prompt is sent again while Vibe may be closing a turn (`noteVibeTurnBusy`, `vibeBusyRecently`), else
   the turn ends with `turn/error` `busy: true`; a start during a turn keeps its model and effort for the next prompt
   (`configureOrDeferVibeSession`), and a refused setting is sent again (`vibeSetConfigOption`). These refusals push no
-  `acp/response_error`. Run `node --test tests/vibe_turn_busy.test.js`.
+  `acp/response_error`. Vibe 3.2.2 refuses a prompt with its own error, -31010 "A prompt is already running in this
+  session..." (`VIBE_PROMPT_BUSY_CODE`); a setting still gets the 3.1 text. Run `node --test tests/vibe_turn_busy.test.js
+  tests/vibe_runtime_3_2.test.js`.
 
 ## Unproven changes at the end of a Vibe turn
 
@@ -1121,7 +1123,7 @@ Before changing the managed runtime line, set `VIBE_TEST_PYTHONS` to a JSON arra
 Python executables for the previous and new installed runtimes, then run that
 test. It validates the generated `mistral` and `convertigo` configurations and
 feeds their actual ACP serializers through the turn handler, entirely offline.
-The runtime fixtures accept 3.0.4, 3.1.0 and 3.1.5. Live model behavior needs a separate check.
+The runtime fixtures accept 3.0.4, 3.1.0, 3.1.5 and 3.2.2. Live model behavior needs a separate check.
 
 ## Vibe turns ending on a tool error
 
@@ -1233,18 +1235,52 @@ Printed `todo({...})` calls are recognized too. After bounded nudges fail, the t
 
 ## Managed runtime update target
 
-- The qualified Vibe runtime is a line, not one version: every 3.1.x is fine
-  (MANAGED_VIBE_LINE "3.1", MANAGED_VIBE_MINIMUM "3.1.0", decided 25/11). Installation
-  and the update action ask pip for `mistral-vibe>=3.1.0,<3.2`, so they get the newest
-  3.1.x; an installed 3.1.x is never reinstalled unless the install is forced.
+- The qualified Vibe runtime is a line, not one version: every 3.2.x from 3.2.2 is fine
+  (MANAGED_VIBE_LINE "3.2", MANAGED_VIBE_MINIMUM "3.2.2", 3.1 line until 09/12). Installation
+  and the update action ask pip for `mistral-vibe>=3.2.2,<3.3`, so they get the newest
+  3.2.x; an installed one is never reinstalled unless the install is forced. 3.2.0 and 3.2.1
+  are below the line: their vibe-acp does not advertise session/resume.
 - The registry check (`pip index versions`) keeps the released versions (`versions`).
-  runtime.latestVersion and targetVersion are the newest final 3.1.x among them
-  (`managedVibeTargetVersion`), never 3.2 or a pre-release; availableVersion retains
-  the registry's newest package. An installed 3.1.x is up to date unless a newer
-  3.1.x exists; an older line (3.0.x) is offered the newest 3.1.x. Existing cached
+  runtime.latestVersion and targetVersion are the newest final 3.2.x from 3.2.2 among them
+  (`managedVibeTargetVersion`), never 3.3 or a pre-release; availableVersion retains
+  the registry's newest package. An installed 3.2.x is up to date unless a newer
+  3.2.x exists; an older line (3.1.x, 3.0.x) is offered the newest 3.2.x. Existing cached
   registry checks (without the list) follow the line without rewriting the cache or
-  starting a runtime. Releases after 3.1.0 were not benched when the line was opened.
+  starting a runtime. An installed 3.1.x keeps running until the user updates it: every
+  3.2 adaptation is chosen by what vibe-acp advertises or answers, never by its version.
 - Run tests/runtime_update_target.test.js with the runtime and proxy suites.
+
+## Vibe 3.2 runtime
+
+Benched on 09/12 with vibe-acp 3.1.5 and 3.2.2 behind a recording fake model and a hand-written HTTP MCP, then through
+the Assistant and this Bridge on a headless 8.5 engine.
+
+- A conversation whose process ended comes back by `session/resume` when vibe-acp advertises it
+  (`agentCapabilities.sessionCapabilities.resume`, 3.2.2 on): no history replay, the answer has `modes` and
+  `configOptions`. Else `session/load` (3.1), whose replay is dropped (`replayingSession`). `vibeRestoreSession`:
+  -31011 (the session still held by the process just stopped) is asked again for 8 s; another resume failure falls back
+  to `session/load`; -32602 "Session not found" starts a new session. 3.1.5 has a resume handler that answers `{}`
+  without advertising it: never used there. Startup timings name the step `acp/session-resume`.
+- vibe-acp gets `VIBE_CLI_OIDC_ENABLED=0`, `VIBE_TOKEN_STORE=memory` and `CI=true` (`applyVibeRuntimeEnvironment`,
+  unless the caller set them): 3.2.2 signs in with OIDC by default and reads the OIDC session of the OS keyring, shared
+  by every home of the OS user; it no longer sets CI for the agent's shell commands. 3.1 reads none of them.
+- config.toml has `enable_telemetry = false` (both profiles, revision `...-telemetry-off`): 3.2.2 connects to Mistral's
+  Sentry as it starts otherwise.
+- A refused key (-32000 auth_required on 3.2, -31002 on 3.1, "Invalid API key" / "credential was rejected") and a sign-in
+  that cannot be checked (-31009) get `authRefusal {code, retryable}` and a message without the variable name
+  (`noteVibeAuthRefusal`). The process keeps refusing every prompt after a 401 (both versions): a new key restarts it.
+- Unchanged in 3.2.2: tool results over 16,000 characters are saved to the session's tool-results and the model sees an
+  excerpt; images in tool results become "[Image]" with the generic backend unless the provider sets
+  `tool_result_images = true` (exists since 3.1.5, not written by the Bridge); no `web_fetch` builtin.
+  `compaction_prompt_id` is ignored by 3.1.5 and 3.2.2 ("no longer used" in vibe.log): the Convertigo compaction prompt
+  has no effect.
+- With no cached MCP descriptor (every new Studio conversation: its home is its own), 3.2.2 lets the first turn wait
+  2.5 s for the MCP tools (`_COLD_INTEGRATIONS_WAIT_S`), then runs without them; 3.1.5 waited for the discovery. Bench:
+  an MCP listing its tools in 4 s or 8 s left the first two messages without any Convertigo tool. `vibeStart` waits
+  (`waitForVibeMcpDescriptor`, startup step `mcp/tools`, at most 20 s, never for a settings probe or an MCP the probe
+  found missing) until `<VIBE_HOME>/logs/mcp-descriptors/unified/v2/*.json` has a descriptor of the server (its
+  `sourceName`) of the last 24 h. Live on a headless engine: 0.7-1.1 s on a new conversation, 2-6 ms on a resumed one.
+- Run `node --test tests/vibe_runtime_3_2.test.js` and the suite with `VIBE_TEST_PYTHON(S)` on both runtimes.
 
 ## Printed JSON tool calls
 

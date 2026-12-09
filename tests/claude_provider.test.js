@@ -550,7 +550,7 @@ console.log("Vibe image attachment contract OK");
     assert.equal(result.model, "glm-5-2");
     writeLocalVibeConfig("/managed/vibe-home", "http://localhost:18080/convertigo/api/mcp", "glm-5-3",
       { vibeProfile: "convertigo", gatewayModelIds: ["mistral/zai-glm-5-2", "mistral/zai-glm-5-3"] });
-    assert.match(written, /^active_model = "glm-5-3"\napi_timeout = 90\.0\napi_stream_idle_timeout = 120\.0\nenable_system_trust_store = true\nauto_compact_threshold = 950000$/m, "GLM 5.3 active: global threshold 950k with system trust");
+    assert.match(written, /^active_model = "glm-5-3"\napi_timeout = 90\.0\napi_stream_idle_timeout = 120\.0\nenable_system_trust_store = true\nenable_telemetry = false\nauto_compact_threshold = 950000$/m, "GLM 5.3 active: global threshold 950k with system trust");
     assert.match(written, /alias = "glm-5-3"[\s\S]*?auto_compact_threshold = 950000/);
   } finally {
     writeTextFile = originalWrite;
@@ -857,9 +857,11 @@ console.log("Vibe image attachment contract OK");
   pushEvent(entry, "turn/end", {}); assert.equal(entry.turnActive, false);
   pushEvent(entry, "turn/start", {}); pushEvent(entry, "turn/error", {}); assert.equal(entry.turnActive, false);
 
-  // A restarted Vibe process reloads the conversation and hides the replayed history.
-  assert.match(vibeSource, /entry\.init\.agentCapabilities\.loadSession === true/);
-  assert.match(vibeSource, /acpRequest\(entry, "session\/load", \{\s*sessionId: previousSessionId/);
+  // A restarted Vibe process resumes the conversation (Vibe 3.2.2) or reloads it and hides the replayed history (3.1);
+  // tests/vibe_runtime_3_2.test.js runs vibeRestoreSession.
+  assert.match(vibeSource, /caps\.loadSession === true/);
+  assert.match(vibeSource, /entry\.replayingSession = method === "session\/load";/);
+  assert.match(vibeSource, /acpRequest\(entry, method, \{ sessionId: sessionId, cwd: cwd, mcpServers: mcpServers \}, timeoutMs\)/);
   assert.match(vibeSource, /finally \{\s*entry\.replayingSession = false;/);
   assert.match(commonSource, /if \(entry\.replayingSession === true\) \{[\s\S]*?return;\s*\}\s*normalizeSessionUpdate/);
 }

@@ -89,7 +89,9 @@ test("the process and the session of Vibe and Codex start in it; the temporary f
   assert.match(common, /pb\.directory\(new File\(entry\.workDir \|\| entry\.cwd\)\);/);
   assert.match(common, /entry\.agentTempDir = agentTempDir\(entry\.cwd, /);
   assert.match(vibe, /entry\.workDir = noCodeSandbox !== null \? cwd : agentWorkingDirectory\(options, setup\.setup\.workspaceRoot\);/);
-  assert.equal(vibe.split('"session/load", {\n            sessionId: previousSessionId,\n            cwd: entry.workDir,').length, 2);
+  // a conversation brought back: session/resume or session/load (vibeRestoreSession) in the same folder
+  assert.equal(vibe.split("vibeRestoreSession(entry, previousSessionId, entry.workDir, ").length, 2);
+  assert.match(vibe, /acpRequest\(entry, method, \{ sessionId: sessionId, cwd: cwd, mcpServers: mcpServers \}, timeoutMs\)/);
   assert.equal(vibe.split('"session/new", {\n          cwd: entry.workDir,').length, 2);
   assert.match(codex, /entry\.workDir = agentWorkingDirectory\(options, setup\.setup\.workspaceRoot\);/);
   assert.equal(codex.split("cwd: entry.workDir || entry.cwd,").length, 3);
