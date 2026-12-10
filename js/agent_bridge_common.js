@@ -13414,7 +13414,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Vibe refuses a prompt or a change of its settings while it runs a turn ("A turn is already running", its app server
   // and its harness's _require_idle), and it can still be closing a turn an instant after it answered the prompt that
   // a stop cancelled. An immediate resend or model change after Stop could fail the new turn.
-  var VIBE_TURN_BUSY_PATTERN = /A turn is already running/i;
+  // Vibe 3.2.2 answers a prompt sent during a turn with its own ACP error, -31010 "A prompt is already running in this
+  // session. Wait for it to finish, or cancel it, before sending another." (vibe/acp/exceptions.py); a setting changed
+  // during a turn still gets the 3.1 text.
+  var VIBE_TURN_BUSY_PATTERN = /A (?:turn|prompt) is already running/i;
+  var VIBE_PROMPT_BUSY_CODE = -31010;
   // Vibe still closing its previous turn: after a stop, the end of a turn or its own work outside a turn of the Bridge,
   // a refused prompt or setting is sent again every VIBE_BUSY_RETRY_MS for at most VIBE_BUSY_RETRY_MAX_MS.
   var VIBE_BUSY_RETRY_WINDOW_MS = 10000;
@@ -13427,6 +13431,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   };
 
   function vibeTurnBusyError(error) {
+    if (error && typeof error === "object" && Number(error.code) === VIBE_PROMPT_BUSY_CODE) {
+      return true;
+    }
     var text;
     try {
       text = typeof error === "string" ? error : JSON.stringify(error);
