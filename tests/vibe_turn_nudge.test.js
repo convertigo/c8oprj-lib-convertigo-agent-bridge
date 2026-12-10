@@ -245,6 +245,36 @@ test("a plan or an explanation ends the turn: no tool call, or reads only, befor
   assert.equal(types(reads, "turn/end").length, 1);
 });
 
+// A card of the Tigo panel writes nothing (MCP next-steps, the project tools of No Code): a turn that ends on one waits
+// for the user's answer, even when its last sentence announces what comes next.
+test("a turn that ends on a card of the panel is not nudged: the cards are reads", () => {
+  let n = 20;
+  for (const tool of ["mcp_Convertigo.next_steps", "mcp_Convertigo.nocode_decision_ask", "Convertigo_nocode-validation-ask",
+    "mcp_Convertigo.nocode_publish_ask", "mcp_Convertigo.nocode_requests_update"]) {
+    const entry = turn(n);
+    play(entry, [call("e1", "mcp_Convertigo.nocode_form_get"), call("e2", tool),
+      say("Ensuite, je construirai la page selon votre réponse."), answer(n)]);
+    assert.equal(types(entry, "turn/nudge").length, 0, tool);
+    assert.equal(types(entry, "turn/end").length, 1, tool);
+    n++;
+  }
+  // a card that asks the user, last call after a write: the turn waits for the answer
+  for (const tool of ["mcp_Convertigo.nocode_decision_ask", "Convertigo_nocode-validation-ask", "mcp_Convertigo.nocode_publish_ask"]) {
+    const asked = turn(n);
+    play(asked, [call("e1", "mcp_Convertigo.nocode_form_edit"), call("e2", tool),
+      say("Ensuite, je construirai la page selon votre réponse."), answer(n)]);
+    assert.equal(types(asked, "turn/nudge").length, 0, tool + " after a write");
+    n++;
+  }
+  // a write after the card, or offers only (next-steps): the turn acted and announces a step, it is pushed on as before
+  for (const calls of [["mcp_Convertigo.nocode_decision_ask", "mcp_Convertigo.nocode_form_edit"], ["mcp_Convertigo.nocode_form_edit", "mcp_Convertigo.next_steps"]]) {
+    const acted = turn(n);
+    play(acted, [call("e1", calls[0]), call("e2", calls[1]), say("Ensuite, je construirai la page selon votre réponse."), answer(n)]);
+    assert.equal(types(acted, "turn/nudge").length, 1, calls.join(" then "));
+    n++;
+  }
+});
+
 test("a closing that hands over to the user is not nudged, even after a write", () => {
   for (const text of ["C'est en place. Je vais maintenant vous laisser tester la page.", "Done. I'll let you test it now."]) {
     const entry = turn(7);
