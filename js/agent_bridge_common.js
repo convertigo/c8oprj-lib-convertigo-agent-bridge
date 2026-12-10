@@ -197,10 +197,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var RUNTIME_UPDATE_CACHE_KEY = "lib_ConvertigoAgentBridge.runtimeUpdateCache.v1";
   var RUNTIME_UPDATE_CACHE_FILE = "runtime-update-checks.json";
   var DEFAULT_RUNTIME_UPDATE_CACHE_MS = 21600000;
-  // The managed Vibe runtime: any release of the 3.1 line (3.1.0 and later 3.1.x), never 3.2 or later. Installs ask pip
-  // for the newest 3.1.x; an installed 3.1.x is up to date unless the registry has a newer 3.1.x.
-  var MANAGED_VIBE_LINE = "3.1";
-  var MANAGED_VIBE_MINIMUM = "3.1.0";
+  // The managed Vibe runtime: any release of the 3.2 line from 3.2.2 on (3.2.2 and later 3.2.x), never 3.3 or later.
+  // Installs ask pip for the newest of them; an installed one is up to date unless the registry has a newer 3.2.x.
+  // 3.2.2 is the first release whose vibe-acp advertises session/resume (see vibeRestoreSession). An installed 3.1.x
+  // keeps working (session/load, the "A turn is already running" text) until an explicit update replaces it.
+  var MANAGED_VIBE_LINE = "3.2";
+  var MANAGED_VIBE_MINIMUM = "3.2.2";
   var STORAGE_CLEANUP_FILE = "storage-cleanup.json";
   var DEFAULT_STORAGE_CLEANUP_INTERVAL_MS = 21600000;
   var DEFAULT_STORAGE_ORPHAN_GRACE_MS = 86400000;
@@ -745,7 +747,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // Managed config changes rewrite existing homes and restart resident sessions.
-  var VIBE_MODEL_CONFIG_REVISION = "gateway-output-cap-v3-stream-timeouts";
+  // telemetry-off: every generated config.toml has enable_telemetry = false. Vibe 3.2.2's vibe-acp opens a connection to
+  // Mistral's crash reports (Sentry, o4507101628137472.ingest.de.sentry.io) as it starts: seen through a refusing proxy on
+  // 09/12, where 3.1.5 made no call. Crash reports are gated by enable_telemetry (crash_reports_allowed,
+  // vibe/core/config/_self_hosted.py), like telemetry events and experiments; with the line the bench saw no call.
+  var VIBE_MODEL_CONFIG_REVISION = "gateway-output-cap-v3-stream-timeouts-telemetry-off";
   var VIBE_FIRST_OUTPUT_TIMEOUT = "90.0";
   var VIBE_STREAM_IDLE_TIMEOUT = "120.0";
 
@@ -2704,6 +2710,89 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     copy.modelRefused = { code: "model_not_allowed", model: alias, retryable: false };
     return copy;
+  }
+
+  // A Vibe turn whose model provider refused its key. Vibe 3.1 answers -31002 with "Invalid API key (from env var X)..."
+  // for the refused request, then "The <provider> credential was rejected. Update the API key and retry." for every
+  // later prompt of the process; Vibe 3.2.1 on answers the same texts with -32000 (auth_required). -31009 is a sign-in
+  // that cannot be checked right now (retryable; Vibe 3.2.1 on, only for a provider with a credential_command, which the
+  // Bridge never writes). The error keeps its code and gets authRefusal {code, retryable} and a message that says what
+  // to check instead of the runtime's environment variable. Measured on 09/12 against a gateway answering 401.
+  var VIBE_AUTH_EVENT_TYPES = { "turn/error": true, "acp/response_error": true };
+  var VIBE_AUTH_REFUSED_PATTERN = /Invalid API key|credential was rejected|Missing API key/i;
+  var VIBE_AUTH_MESSAGES = {
+    gateway: "authentication_required: The LLM gateway refused the key of this agent. Check the gateway key or the Tigo access of this account, then send the message again.",
+    mistral: "authentication_required: Mistral refused the API key of this agent. Sign in to Mistral again in the agent settings, then send the message again.",
+    unavailable: "authentication_unavailable: The agent could not check its sign-in just now. Send the message again in a moment."
+  };
+
+  function vibeAuthRefusal(error) {
+    if (!error || typeof error !== "object") {
+      return null;
+    }
+    var code = Number(error.code);
+    if (code === -31009) {
+      return { code: "authentication_unavailable", retryable: true };
+    }
+    if ((code === -32000 || code === -31002) && VIBE_AUTH_REFUSED_PATTERN.test(String(error.message || ""))) {
+      return { code: "authentication_required", retryable: false };
+    }
+    return null;
+  }
+
+  function noteVibeAuthRefusal(entry, type, data) {
+    if (VIBE_AUTH_EVENT_TYPES[type] !== true || !entry || normalizeProvider(entry.provider) !== "vibe"
+        || !data || typeof data !== "object" || data.authRefusal) {
+      return data;
+    }
+    var error = data.error && typeof data.error === "object" ? data.error
+      : (data.response && typeof data.response === "object" && data.response.error && typeof data.response.error === "object" ? data.response.error : null);
+    var refusal = vibeAuthRefusal(error);
+    if (refusal === null) {
+      return data;
+    }
+    var message = refusal.code === "authentication_unavailable" ? VIBE_AUTH_MESSAGES.unavailable
+      : (trim(entry.vibeProfile) === "convertigo" ? VIBE_AUTH_MESSAGES.gateway : VIBE_AUTH_MESSAGES.mistral);
+    var shallow = function (value) {
+      var copied = {};
+      for (var key in value) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) { copied[key] = value[key]; }
+      }
+      return copied;
+    };
+    var copy = shallow(data);
+    if (copy.error && typeof copy.error === "object") {
+      copy.error = shallow(copy.error);
+      copy.error.message = message;
+    }
+    if (copy.response && typeof copy.response === "object" && copy.response.error && typeof copy.response.error === "object") {
+      copy.response = shallow(copy.response);
+      copy.response.error = shallow(copy.response.error);
+      copy.response.error.message = message;
+    }
+    copy.authRefusal = refusal;
+    return copy;
+  }
+
+  // The environment every managed vibe-acp gets from Vibe 3.2 on; Vibe 3.1 reads none of these variables. A value the
+  // caller set (options.env) is kept.
+  // - VIBE_CLI_OIDC_ENABLED=0 and VIBE_TOKEN_STORE=memory: 3.2.2 signs in to Mistral with OIDC by default and reads the
+  //   OIDC session from the OS keyring (ai.mistral.vibe.oidc), which belongs to the OS user, not to a VIBE_HOME. A
+  //   Studio user signed in to the Vibe CLI would lend that identity to every home: the first-party calls of a gateway
+  //   home (telemetry, organization config, experiments, model catalog) and the model calls of a Mistral home.
+  //   (vibe/setup/auth/_oidc_config.py, _auth_mechanism.py, vibe/utils/token_store.py). The flag alone still probes a
+  //   home without a key; the memory store never reads the keyring or a token file. Homes keep their own keys (.env).
+  // - CI=true: 3.2.2 no longer sets it for the agent's shell commands (its harness's shell_env); a CI in vibe-acp's own
+  //   environment reaches them unchanged, so test runners and CLIs keep the non-interactive behavior of Vibe 3.1.
+  var VIBE_RUNTIME_ENVIRONMENT = { VIBE_CLI_OIDC_ENABLED: "0", VIBE_TOKEN_STORE: "memory", CI: "true" };
+
+  function applyVibeRuntimeEnvironment(env) {
+    for (var name in VIBE_RUNTIME_ENVIRONMENT) {
+      if (Object.prototype.hasOwnProperty.call(VIBE_RUNTIME_ENVIRONMENT, name) && !trim(env[name]).length) {
+        env[name] = VIBE_RUNTIME_ENVIRONMENT[name];
+      }
+    }
+    return env;
   }
 
   // Managed vibe-acp measures model streams on both routes. The gateway also handles budget refusals.
@@ -12129,6 +12218,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       'api_timeout = ' + VIBE_FIRST_OUTPUT_TIMEOUT,
       'api_stream_idle_timeout = ' + VIBE_STREAM_IDLE_TIMEOUT,
       'enable_system_trust_store = true',
+      'enable_telemetry = false',
       'auto_compact_threshold = ' + (spec.compactThreshold || vibeCompactThresholdFor(spec.name)),
       'compaction_prompt_id = "' + VIBE_COMPACTION_PROMPT_ID + '"',
       '',
@@ -12148,6 +12238,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       'api_timeout = ' + VIBE_FIRST_OUTPUT_TIMEOUT,
       'api_stream_idle_timeout = ' + VIBE_STREAM_IDLE_TIMEOUT,
       'enable_system_trust_store = true',
+      'enable_telemetry = false',
       'auto_compact_threshold = ' + (spec.compactThreshold || vibeCompactThresholdFor(spec.name)),
       'compaction_prompt_id = "' + VIBE_COMPACTION_PROMPT_ID + '"',
       '',
@@ -12892,13 +12983,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return 0;
   }
 
-  // "mistral-vibe>=3.1.0,<3.2": pip takes the newest release of the managed line.
+  // "mistral-vibe>=3.2.2,<3.3": pip takes the newest release of the managed line.
   function managedVibePackageRequirement() {
     var parts = MANAGED_VIBE_LINE.split(".");
     return "mistral-vibe>=" + MANAGED_VIBE_MINIMUM + ",<" + parts[0] + "." + (parseInt(parts[1], 10) + 1);
   }
 
-  // A final release of the managed line (3.1.x), not a pre-release (3.1.6rc1, 3.1.6.dev1, 3.1.6-beta.1).
+  // A final release of the managed line (3.2.x from 3.2.2), not a pre-release (3.2.3rc1, 3.2.3.dev1, 3.2.3-beta.1).
   function vibeVersionInManagedLine(version) {
     var text = trim(version);
     return text.indexOf(MANAGED_VIBE_LINE + ".") === 0 && /^\d+\.\d+\.\d+$/.test(text)
@@ -12906,7 +12997,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // The newest release of the managed line the registry check found (its version list, or its newest version for a
-  // check cached before the list was kept), else the line's minimum: never a 3.2 or later.
+  // check cached before the list was kept), else the line's minimum: never a 3.3 or later.
   function managedVibeTargetVersion(latest) {
     latest = latest || {};
     var candidates = (latest.versions && typeof latest.versions.length === "number" ? latest.versions : []).concat([latest.latestVersion]);
@@ -13414,7 +13505,11 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Vibe refuses a prompt or a change of its settings while it runs a turn ("A turn is already running", its app server
   // and its harness's _require_idle), and it can still be closing a turn an instant after it answered the prompt that
   // a stop cancelled. An immediate resend or model change after Stop could fail the new turn.
-  var VIBE_TURN_BUSY_PATTERN = /A turn is already running/i;
+  // Vibe 3.2.2 answers a prompt sent during a turn with its own ACP error, -31010 "A prompt is already running in this
+  // session. Wait for it to finish, or cancel it, before sending another." (vibe/acp/exceptions.py); a setting changed
+  // during a turn still gets the 3.1 text.
+  var VIBE_TURN_BUSY_PATTERN = /A (?:turn|prompt) is already running/i;
+  var VIBE_PROMPT_BUSY_CODE = -31010;
   // Vibe still closing its previous turn: after a stop, the end of a turn or its own work outside a turn of the Bridge,
   // a refused prompt or setting is sent again every VIBE_BUSY_RETRY_MS for at most VIBE_BUSY_RETRY_MAX_MS.
   var VIBE_BUSY_RETRY_WINDOW_MS = 10000;
@@ -13427,6 +13522,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   };
 
   function vibeTurnBusyError(error) {
+    if (error && typeof error === "object" && Number(error.code) === VIBE_PROMPT_BUSY_CODE) {
+      return true;
+    }
     var text;
     try {
       text = typeof error === "string" ? error : JSON.stringify(error);
@@ -15463,7 +15561,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       index: entry.nextIndex++,
       at: now(),
       type: String(type),
-      data: normalizedBudgetEventData(String(type), withGatewayBudgetRefusal(entry, String(type), noteGatewayModelRefusal(entry, String(type), redactUserGatewayKey(entry, data || {}))))
+      data: normalizedBudgetEventData(String(type), withGatewayBudgetRefusal(entry, String(type), noteVibeAuthRefusal(entry, String(type), noteGatewayModelRefusal(entry, String(type), redactUserGatewayKey(entry, data || {})))))
     };
     // Every provider reports its turns with these three events: keep a common "turn running"
     // flag so interrupt() needs no provider-specific state. Only the end of the running turn's request ends it: a second

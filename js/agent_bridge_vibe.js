@@ -823,6 +823,7 @@
       return isolationRefusal;
     }
     applyVibePythonHooks(env, noCodeSandbox, isConvertigoGatewayProfile(options));
+    applyVibeRuntimeEnvironment(env);
     startupMark("sandbox");
     // The Convertigo MCP this session will read its tools from, probed before Vibe starts: Vibe resolves its servers
     // once, at the start of the session. A start waits a little for it; past that, the process starts marked and its
@@ -944,35 +945,23 @@
       startupMark("acp/initialize");
 
       // A conversation whose agent process died (restart, crash, idle sweep) gets its context
-      // back when the harness can reload a session; otherwise, or on failure, a new one starts.
+      // back when the harness can resume or reload a session (vibeRestoreSession); otherwise, or on failure, a new one
+      // starts.
       var previousSessionId = trim(options.sessionId || options.externalSessionId || options.vibeSessionId);
-      var canLoadSession = !!(entry.init && entry.init.agentCapabilities && entry.init.agentCapabilities.loadSession === true);
       entry.session = null;
       // the conversation the MCP calls name (X-Convertigo-Conversation-Id): their retryable answers are kept under it
       entry.mcpConversationId = mcpConversationId(options);
-      if (previousSessionId.length && canLoadSession) {
-        entry.phase = "session/load";
-        entry.replayingSession = true;
-        try {
-          var loaded = acpRequest(entry, "session/load", {
-            sessionId: previousSessionId,
-            cwd: entry.workDir,
-            mcpServers: buildMcpServers(mcpEndpoint, options)
-          }, timeoutMs);
-          entry.session = loaded || {};
-          entry.session.sessionId = previousSessionId;
+      if (previousSessionId.length) {
+        var restored = vibeRestoreSession(entry, previousSessionId, entry.workDir, buildMcpServers(mcpEndpoint, options), timeoutMs);
+        if (restored !== null) {
+          entry.session = restored.session;
           entry.sessionRestored = true;
-        } catch (loadError) {
-          entry.session = null;
-          pushEvent(entry, "warning", {
-            phase: "session/load",
-            message: "The previous agent session could not be reloaded, starting a new one: " + String(loadError)
+          entry.sessionRestoreMethod = restored.method;
+          pushEvent(entry, "session/restored", {
+            sessionId: previousSessionId,
+            method: restored.method,
+            replayedUpdates: Number(entry.replayedUpdates || 0)
           });
-        } finally {
-          entry.replayingSession = false;
-        }
-        if (entry.sessionRestored === true) {
-          pushEvent(entry, "session/restored", { sessionId: previousSessionId, replayedUpdates: Number(entry.replayedUpdates || 0) });
         }
       }
       if (entry.session === null) {
@@ -982,7 +971,8 @@
           mcpServers: buildMcpServers(mcpEndpoint, options)
         }, timeoutMs);
       }
-      startupMark(entry.sessionRestored === true ? "acp/session-load" : "acp/session-new");
+      startupMark(entry.sessionRestored !== true ? "acp/session-new"
+        : (entry.sessionRestoreMethod === "session/resume" ? "acp/session-resume" : "acp/session-load"));
       entry.sessionId = String(entry.session.sessionId || entry.session.session_id || "");
       var sessionProvider = vibeSettings({
         vibeProfile: resolveVibeProfile(options),
@@ -1001,6 +991,12 @@
       var mcpChanged = vibeRestartIfMcpChanged(entry, mcpBefore, options, vibeStartSteps);
       if (mcpChanged !== null) {
         return mcpChanged;
+      }
+      // the Convertigo tools before the first message of a home that has none cached (waitForVibeMcpDescriptor)
+      if (!boolValue(options.settingsProbe, false)) {
+        entry.phase = "mcp/tools";
+        waitForVibeMcpDescriptor(entry, vibeHome, vibeConvertigoMcpServerName(mcpEndpoint, options));
+        startupMark("mcp/tools");
       }
       entry.phase = "ready";
       entry.status = "running";
@@ -1047,6 +1043,173 @@
         timestamp: now()
       };
     }
+  }
+
+  // How a conversation whose vibe-acp process ended gets its Vibe session back. Vibe 3.2.2 advertises session/resume
+  // (agentCapabilities.sessionCapabilities.resume): the session reopens without replaying its history, and the answer
+  // carries its modes and configOptions as session/new does. Vibe 3.1 has session/load only, which replays the whole
+  // stored history as session/update notifications that the Bridge drops (replayingSession, handleAcpLine): the longer
+  // the conversation, the longer its restart. Vibe 3.1.5 answers session/resume with an empty result and does not
+  // advertise it, so it is never used there.
+  function vibeSessionRestoreMethods(init) {
+    var caps = init && init.agentCapabilities ? init.agentCapabilities : {};
+    var sessionCaps = caps.sessionCapabilities || caps.session_capabilities || null;
+    var methods = [];
+    if (sessionCaps && typeof sessionCaps === "object" && sessionCaps.resume && typeof sessionCaps.resume === "object") {
+      methods.push("session/resume");
+    }
+    if (caps.loadSession === true || caps.load_session === true) {
+      methods.push("session/load");
+    }
+    return methods;
+  }
+
+  // -32602 "Session not found: <id>": the session is gone (deleted, never saved before its process ended); a new one
+  // starts. Another -32602 (invalid parameters) still falls back to session/load.
+  var VIBE_SESSION_NOT_FOUND_CODE = -32602;
+  var VIBE_SESSION_NOT_FOUND_PATTERN = /Session not found/i;
+  // Vibe 3.2.2: "This session is open in another Vibe window. Close it there, then try again." The process the
+  // Bridge just stopped can hold the session an instant longer: the same request is sent again for a few seconds.
+  var VIBE_SESSION_HELD_CODE = -31011;
+  var VIBE_SESSION_HELD_RETRY_MS = 250;
+  var VIBE_SESSION_HELD_RETRY_MAX_MS = 8000;
+
+  function vibeAcpErrorCode(error) {
+    var acp = error && error.acpError;
+    return acp && typeof acp === "object" ? Number(acp.code) : 0;
+  }
+
+  // {session, method} when the previous session came back, null when a new one must start. A resume that fails for
+  // another reason than an unknown session falls back to session/load, which still brings the context back.
+  function vibeRestoreSession(entry, sessionId, cwd, mcpServers, timeoutMs) {
+    var methods = vibeSessionRestoreMethods(entry.init);
+    for (var i = 0; i < methods.length; i++) {
+      var method = methods[i];
+      entry.phase = method;
+      entry.replayingSession = method === "session/load";
+      var started = now();
+      try {
+        while (true) {
+          try {
+            var restored = acpRequest(entry, method, { sessionId: sessionId, cwd: cwd, mcpServers: mcpServers }, timeoutMs) || {};
+            restored.sessionId = sessionId;
+            return { session: restored, method: method };
+          } catch (heldError) {
+            if (vibeAcpErrorCode(heldError) !== VIBE_SESSION_HELD_CODE || now() - started >= VIBE_SESSION_HELD_RETRY_MAX_MS) {
+              throw heldError;
+            }
+            vibeBusySleep(VIBE_SESSION_HELD_RETRY_MS);
+          }
+        }
+      } catch (restoreError) {
+        var notFound = vibeAcpErrorCode(restoreError) === VIBE_SESSION_NOT_FOUND_CODE
+          && VIBE_SESSION_NOT_FOUND_PATTERN.test(String(restoreError.acpError.message || ""));
+        var next = !notFound && i + 1 < methods.length ? methods[i + 1] : "";
+        pushEvent(entry, "warning", {
+          phase: method,
+          message: "The previous agent session could not be " + (method === "session/resume" ? "resumed" : "reloaded")
+            + (next.length ? ", trying " + next : ", starting a new one") + ": " + String(restoreError)
+        });
+        if (!next.length) {
+          return null;
+        }
+      } finally {
+        entry.replayingSession = false;
+      }
+    }
+    return null;
+  }
+
+  // Vibe 3.2.2 lets a turn wait 2.5 s for an MCP server it has no cached tools of (_COLD_INTEGRATIONS_WAIT_S of its
+  // harness adapter), then runs without them; they join a later turn. Vibe 3.1 waited for the server's discovery. A new
+  // Studio conversation has a home of its own, so its first message always starts so: on the bench of 09/12, with an
+  // MCP that listed its tools in 4 s or 8 s, the first two messages had no Convertigo tool (1.5 s: they had them).
+  // vibeStart waits here, once the session is open (its discovery runs from then on), until Vibe has cached the
+  // server's tools (<VIBE_HOME>/logs/mcp-descriptors/unified/v2/<hash>.json, "sourceName"), when the home has no such
+  // descriptor of the last 24 h (Vibe's own cache lifetime). With 3.1 the wait only moves the one of the first turn.
+  var VIBE_MCP_DESCRIPTOR_TTL_MS = 86400000;
+  var VIBE_MCP_DESCRIPTOR_WAIT_MS = 20000;
+  var VIBE_MCP_DESCRIPTOR_POLL_MS = 100;
+  var VIBE_MCP_DESCRIPTOR_HEAD_CHARS = 4096;
+  var vibeMcpDescriptorSleep = function (ms) {
+    Thread.sleep(ms);
+  };
+
+  // The server whose tools the first message needs: `Convertigo`, or `convertigo-flow` for a Flow-only home, else "".
+  function vibeConvertigoMcpServerName(mcpEndpoint, options) {
+    if (convertigoMcpSessionServer(mcpEndpoint, options) !== null) {
+      return "Convertigo";
+    }
+    return vibeExpectedFlowMcpUrl(mcpEndpoint, options).length ? VIBE_FLOW_MCP_SERVER_NAME : "";
+  }
+
+  // The name of the server a cached descriptor is for, read from the head of the file (its tools come after).
+  function vibeMcpDescriptorSourceName(file) {
+    var reader = null;
+    try {
+      reader = new java.io.InputStreamReader(new java.io.FileInputStream(file), "UTF-8");
+      var buffer = java.lang.reflect.Array.newInstance(java.lang.Character.TYPE, VIBE_MCP_DESCRIPTOR_HEAD_CHARS);
+      var count = reader.read(buffer);
+      var head = count > 0 ? String(new java.lang.String(buffer, 0, count)) : "";
+      var match = /"sourceName"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(head);
+      return match ? match[1] : "";
+    } catch (_ignoreDescriptorRead) {
+      return "";
+    } finally {
+      try { if (reader !== null) { reader.close(); } } catch (_ignoreDescriptorClose) {}
+    }
+  }
+
+  // Whether the home has a descriptor of `name` of the last 24 h. `seen` keeps the file names already read.
+  function vibeMcpDescriptorCached(vibeHome, name, seen) {
+    try {
+      var dir = new File(new File(new File(new File(new File(trim(vibeHome)), "logs"), "mcp-descriptors"), "unified"), "v2");
+      var files = dir.isDirectory() ? dir.listFiles() : null;
+      for (var i = 0; files !== null && i < files.length; i++) {
+        var fileName = String(files[i].getName());
+        if (!/\.json$/.test(fileName) || now() - Number(files[i].lastModified()) > VIBE_MCP_DESCRIPTOR_TTL_MS) {
+          continue;
+        }
+        if (!Object.prototype.hasOwnProperty.call(seen, fileName)) {
+          seen[fileName] = vibeMcpDescriptorSourceName(files[i]) === name;
+        }
+        if (seen[fileName] === true) {
+          return true;
+        }
+      }
+    } catch (_ignoreDescriptorDir) {}
+    return false;
+  }
+
+  // {state: "skipped" | "cached" | "listed" | "timeout" | "exited", ms}. A start whose MCP probe failed is left to the
+  // recovery of a missing Convertigo MCP (convertigoMcpMissing).
+  function waitForVibeMcpDescriptor(entry, vibeHome, name) {
+    if (!trim(name).length || !trim(vibeHome).length || entry.convertigoMcpMissing) {
+      return { state: "skipped", ms: 0 };
+    }
+    var seen = {};
+    if (vibeMcpDescriptorCached(vibeHome, name, seen)) {
+      return { state: "cached", ms: 0 };
+    }
+    var started = now();
+    while (now() - started < VIBE_MCP_DESCRIPTOR_WAIT_MS) {
+      vibeMcpDescriptorSleep(VIBE_MCP_DESCRIPTOR_POLL_MS);
+      if (vibeMcpDescriptorCached(vibeHome, name, seen)) {
+        return { state: "listed", ms: now() - started };
+      }
+      if (entry.process && !processAlive(entry.process)) {
+        return { state: "exited", ms: now() - started };
+      }
+    }
+    pushEvent(entry, "warning", {
+      phase: "vibe/mcp",
+      reason: "mcp_tools_not_listed",
+      server: name,
+      waitedMs: now() - started,
+      message: "Vibe had not listed the tools of the " + name + " MCP after " + Math.round((now() - started) / 1000)
+        + " s: the first message may start without them."
+    });
+    return { state: "timeout", ms: now() - started };
   }
 
   C8O.agentBridge.discoverVibeSettings = function (options, provider) {
