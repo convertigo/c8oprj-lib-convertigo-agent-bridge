@@ -556,7 +556,9 @@ The shell keeps the Studio's settings. Tests: `node --test tests/edit_profile.te
   allowlist. This is a capability restriction, not authentication: bearer
   validation and C8Oforms ACLs remain mandatory. Studio requests are unchanged.
   Synchronize a NoCode-only `AGENTS.md` for both Codex and Vibe; never suggest
-  fallback to generic requestable/project tools. Read existing forms through
+  fallback to generic requestable/project tools. An existing form is known from
+  its outline (the Assistant puts the outline of the open application in the turn
+  context, else `nocode-form-get` `outline: "app"`), then read by parts through
   `nocode-form-get` before advice or edits; empty updates are never reads.
 - Vibe resolves its MCP servers when its session starts, and its core refuses to
   reconfigure them during a turn: a session started while AgentStackInstall
