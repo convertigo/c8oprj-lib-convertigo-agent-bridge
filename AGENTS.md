@@ -839,8 +839,10 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   the turn ends with `turn/error` `busy: true`; a start during a turn keeps its model and effort for the next prompt
   (`configureOrDeferVibeSession`), and a refused setting is sent again (`vibeSetConfigOption`). These refusals push no
   `acp/response_error`. Vibe 3.2.2 refuses a prompt with its own error, -31010 "A prompt is already running in this
-  session..." (`VIBE_PROMPT_BUSY_CODE`); a setting still gets the 3.1 text. Run `node --test tests/vibe_turn_busy.test.js
-  tests/vibe_runtime_3_2.test.js`.
+  session..." (`VIBE_PROMPT_BUSY_CODE`), which `vibeTurnBusyError` reads like the 3.1 text; a setting still gets the
+  3.1 text. The Assistant sends the messages typed during a turn as one prompt right when the turn ends or its stop is
+  done (lib_ConvertigoAssistant queue), the moment this resend covers. Run `node --test tests/vibe_turn_busy.test.js
+  tests/vibe_runtime_3_2.test.js tests/queued_prompt_busy.test.js`.
 
 ## Unproven changes at the end of a Vibe turn
 
