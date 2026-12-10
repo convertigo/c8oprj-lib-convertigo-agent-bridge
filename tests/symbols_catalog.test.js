@@ -158,8 +158,26 @@ test("levels: every symbol of the Bridge is the server administrator's (key, its
     "agentbridge.mcp.nolog": "server",
     "agentbridge.process.guard": "server",
     "agentbridge.playwright.guard": "server",
-    "agentbridge.vibe.printed_call_retries": "server"
+    "agentbridge.vibe.printed_call_retries": "server",
+    "agentbridge.nocode.idle_ttl_seconds": "server",
+    "agentbridge.vibe.prewarm_ttl_seconds": "server",
+    "agentbridge.nocode.max_vibe_per_user": "server",
+    "agentbridge.vibe.max_processes": "server"
   });
+});
+
+test("the lifetimes of the Vibe processes as js/agent_bridge_common.js reads them (processLimits)", () => {
+  const limits = (set) => plain(withSymbols(set, () => bridge.processLimits()));
+  const idle = entry("agentbridge.nocode.idle_ttl_seconds");
+  const prewarm = entry("agentbridge.vibe.prewarm_ttl_seconds");
+  const perUser = entry("agentbridge.nocode.max_vibe_per_user");
+  const engine = entry("agentbridge.vibe.max_processes");
+  assert.deepEqual(limits({}), { noCodeIdleTtlMs: Number(idle.def) * 1000, prewarmTtlMs: Number(prewarm.def) * 1000,
+    maxVibePerUser: Number(perUser.def), maxVibeProcesses: Number(engine.def) });
+  assert.deepEqual(limits({ [idle.name]: "900", [prewarm.name]: "600", [perUser.name]: "2", [engine.name]: "0" }),
+    { noCodeIdleTtlMs: 900000, prewarmTtlMs: 600000, maxVibePerUser: 2, maxVibeProcesses: 0 });
+  assert.deepEqual(prewarm.readers, ["lib_ConvertigoAgentBridge", "lib_ConvertigoAssistant"], "the Assistant takes a spare within this time");
+  for (const s of [idle, prewarm, perUser, engine]) assert.equal(s.type, "number", s.name);
 });
 
 test("the gateway: address, default model and key as js/agent_bridge_common.js reads them", () => {

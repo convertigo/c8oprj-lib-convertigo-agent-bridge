@@ -512,8 +512,13 @@
     }
     // A prewarm never changes a process its conversation already has (a late prewarm call must not reset its model),
     // unless the Convertigo MCP was replaced since it started: it is started again now, not at the user's message.
+    // A prewarm asked again for the same conversation (the panel opened again) keeps its spare process from expiring:
+    // the user is around, and its next conversation takes it.
     if (boolValue(options.prewarm, false) && existing !== null && typeof existing !== "undefined"
         && (existing.status === "starting" || (processAlive(existing.process) && !vibeMcpGenerationStale(existing)))) {
+      if (existing.prewarm === true) {
+        existing.lastAccess = now();
+      }
       return { ok: true, status: "already_running", handle: handle, state: statusOf(existing), timestamp: now() };
     }
     // The prewarm of this conversation may still be starting its process: wait for it rather than start a second one.
@@ -681,6 +686,9 @@
       if (existing.prewarm === true && !boolValue(options.prewarm, false)) {
         // the conversation's first message takes its prewarmed process: the conversation's TTL applies from now on
         existing.prewarm = false;
+        if (activeStartupTimer !== null) {
+          activeStartupTimer.fields.tookPrewarm = true;
+        }
       }
       // its prompt follows: a sweep in between must not take this process for an idle one
       existing.lastAccess = now();
@@ -840,6 +848,8 @@
     var noCode = normalizeSkillProfile(options) === "nocode";
     var ttlMillis = intValue(options.ttlSeconds, noCode ? NOCODE_TTL_SECONDS : DEFAULT_TTL_SECONDS, 30, 86400) * 1000;
     var entry = createEntry(handle, "vibe", "acp", command, cwd, env, ttlMillis, setup.setup.home, credentials, requestedModel || setup.setup.model);
+    // without an explicit ttlSeconds, a No Code process follows the No Code idle time in force (processLimits)
+    entry.noCodeIdleTtl = noCode && !trim(options.ttlSeconds).length;
     // the agent works in the folder of its project; a No Code session in its own folder
     entry.workDir = noCodeSandbox !== null ? cwd : agentWorkingDirectory(options, setup.setup.workspaceRoot);
     // a settings probe (discoverVibeSettings) closes at once and does not count toward the user's limit
@@ -893,7 +903,7 @@
     prepareAgentTempDir(entry, trim(options.conversationId) || handle, options, noCodeSandbox !== null);
     registry.put(handle, entry);
     try {
-      enforceUserLimit(registry, entry);
+      enforceProcessLimits(registry, entry);
     } catch (_ignoreUserLimit) {}
     startupMark("entry");
 
