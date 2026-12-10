@@ -21,7 +21,11 @@ for (const provider of ['vibe', 'codex', 'claude']) {
   // the rows of the tables the turn context names: straight to the two tools, the rows answered as the proof
   assert.match(text, /A request only about the rows of the tables the turn context names \(sample data to add, rows to change or delete\) needs neither the skill, its drawers nor a tool search/, provider);
   assert.match(text, /Its answer lists the rows written \(rows, with their ids\): that is the proof, read nothing afterwards\./, provider);
-  assert.match(text, /editing it; reading or writing its data needs no form read\./, provider);
+  assert.match(text, /editing it, read with nocode-form-get only the parts you need \(component, page, flow, find\), never the whole form to learn what the outline says; reading or writing its data needs no form read\./, provider);
+  // the outline of the open application in the turn context (the Assistant), else nocode-form-get outline "app"
+  assert.match(text, /An existing form is known from its outline: the turn context gives it for the application open in the editor/, provider);
+  assert.match(text, /else nocode-form-get with its document id and outline "app"/, provider);
+  assert.match(text, /when you need them and the outline of the turn context does not give them, then write with/, provider);
   if (provider === 'vibe') {
     assert.match(text, /in run_typescript, read the columns with tools\.mcp_Convertigo\.nocode_baserow_catalog_list\(\{ tableId, includeColumns: true, view: "compact" \}\)/);
     assert.match(text, /tools\.mcp_Convertigo\.nocode_baserow_schema_apply\(\{ mode: "apply", view: "compact", schema: \{ baseId, tables: \[\{ id, name, sampleRows: \[\.\.\.\], upsertKey \}\] \} \}\)/);

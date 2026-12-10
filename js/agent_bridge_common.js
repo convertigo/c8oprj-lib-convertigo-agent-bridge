@@ -6588,7 +6588,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var apply = vibe ? "tools.mcp_Convertigo.nocode_baserow_schema_apply({ mode: \"apply\", view: \"compact\", schema: { baseId, tables: [{ id, name, sampleRows: [...], upsertKey }] } })" :
       "nocode-baserow-schema-apply { mode: \"apply\", schema: { baseId, tables: [{ id, name, sampleRows: [...], upsertKey }] } }";
     return "A request only about the rows of the tables the turn context names (sample data to add, rows to change or delete) needs neither the skill, its drawers nor a tool search: " +
-      (vibe ? "in run_typescript, " : "") + "read the columns with " + catalog + " when you need them, then write with " + apply +
+      (vibe ? "in run_typescript, " : "") + "read the columns with " + catalog + " when you need them and the outline of the turn context does not give them, then write with " + apply +
       ". Its answer lists the rows written (rows, with their ids): that is the proof, read nothing afterwards.";
   }
 
@@ -6611,7 +6611,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "Never fall back to requestable-execute, databaseobject-*, project tools, batch wrappers, shell, raw HTTP, or filesystem access to read or modify forms.",
         AGENT_TEMP_DIR_RULE.replace(/^- /, ""),
         options ? noCodeShellPythonRule(provider, options) : "",
-        "Read an existing form with nocode-form-get using its document id before auditing, proposing improvements, or editing it; reading or writing its data needs no form read. Tool names may use underscores instead of hyphens.",
+        // test-nocode 10/12: the first turn after Flash read the same revision whole 6 times (about 100 s) to learn which
+        // column a screen shows and what a save writes, which the outline of the turn context says
+        "An existing form is known from its outline: the turn context gives it for the application open in the editor (its tables with their columns and rows, what each page shows, what each button writes), else nocode-form-get with its document id and outline \"app\". Before auditing, proposing improvements, or editing it, read with nocode-form-get only the parts you need (component, page, flow, find), never the whole form to learn what the outline says; reading or writing its data needs no form read. Tool names may use underscores instead of hyphens.",
         noCodeRowsRule(provider),
         "Use the current form/page/element context as the default target. Never infer content from the form name alone. Read results describe the saved version, not unsaved editor changes.",
         "A review or request for suggestions does not authorize mutations. Never use an empty edit/update as a read operation.",
