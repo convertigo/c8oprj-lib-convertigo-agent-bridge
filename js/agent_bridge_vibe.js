@@ -392,7 +392,13 @@
     activeStartupTimer = timer;
     var result = null;
     try {
-      result = vibeStartSteps(options);
+      var handle = trim(options && options.handle);
+      var locked = withVibeStartLock(handle, STARTING_GRACE_MILLIS, function () {
+        startupMark("start/lock");
+        return vibeStartSteps(options);
+      });
+      result = locked.ran ? locked.value
+        : { ok: false, status: "error", phase: "starting", handle: handle, error: "Vibe is still starting this conversation", timestamp: now() };
       return result;
     } finally {
       activeStartupTimer = outer;
@@ -400,6 +406,60 @@
       writeStartupTimings(timer, trim(options && options.workspaceRoot), result ? trim(result.status) : "exception");
     }
   };
+
+  // The starts of one conversation run one at a time. The No Code panel's prewarm (a background request) and a first
+  // message sent at once both found no process for the conversation and each started one: the registry kept the last,
+  // and the other vibe-acp ran on outside it, never swept, until the engine stopped (bench 10/12/2026, Bridge b.47). The
+  // second start now waits for the first, then finds its process. One lock per handle in the server store, dropped by
+  // its last holder; a start of the same handle within a start (the same thread) goes through.
+  var VIBE_START_LOCKS_KEY = "lib_ConvertigoAgentBridge.vibeStartLocks.v1";
+  var ReentrantLock = Packages.java.util.concurrent.locks.ReentrantLock;
+
+  function vibeStartLocks() {
+    var store = getServerStore();
+    if (store === null) {
+      C8O.agentBridge._vibeStartLocks = C8O.agentBridge._vibeStartLocks || new ConcurrentHashMap();
+      return C8O.agentBridge._vibeStartLocks;
+    }
+    var locks = store.get(VIBE_START_LOCKS_KEY);
+    if (locks === null || typeof locks === "undefined") {
+      locks = new ConcurrentHashMap();
+      store.set(VIBE_START_LOCKS_KEY, locks);
+    }
+    return locks;
+  }
+
+  // {ran: true, value: run()} with the start lock of `handle`; {ran: false} when another start held it past maxMs
+  function withVibeStartLock(handle, maxMs, run) {
+    if (!trim(handle).length) {
+      return { ran: true, value: run() };
+    }
+    var locks = vibeStartLocks();
+    var deadline = now() + maxMs;
+    for (;;) {
+      var lock = new ReentrantLock();
+      var held = locks.putIfAbsent(handle, lock);
+      if (held !== null && typeof held !== "undefined") {
+        lock = held;
+      }
+      if (!lock.tryLock(Math.max(0, deadline - now()), TimeUnit.MILLISECONDS)) {
+        return { ran: false };
+      }
+      // its last holder dropped it from the map meanwhile: take the lock the map holds now
+      if (!lock.equals(locks.get(handle))) {
+        lock.unlock();
+        continue;
+      }
+      try {
+        return { ran: true, value: run() };
+      } finally {
+        if (Number(lock.getHoldCount()) === 1 && !lock.hasQueuedThreads()) {
+          locks.remove(handle, lock);
+        }
+        lock.unlock();
+      }
+    }
+  }
 
   // false when the entry is still starting after maxMs
   function waitWhileStarting(entry, maxMs) {

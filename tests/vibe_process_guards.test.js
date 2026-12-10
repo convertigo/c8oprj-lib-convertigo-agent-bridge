@@ -286,3 +286,54 @@ test('a start waits for the prewarm of its conversation still starting', () => {
     Object.assign(global, saved);
   }
 });
+
+// A fake java.util.concurrent.locks.ReentrantLock and ConcurrentHashMap, enough for withVibeStartLock.
+function fakeLocks() {
+  const map = new Map();
+  let created = 0;
+  function Lock() { this.id = ++created; this.holds = 0; this.queued = 0; this.busy = false; }
+  Lock.prototype.tryLock = function () { if (this.busy) return false; this.holds++; return true; };
+  Lock.prototype.unlock = function () { this.holds--; };
+  Lock.prototype.getHoldCount = function () { return this.holds; };
+  Lock.prototype.hasQueuedThreads = function () { return this.queued > 0; };
+  Lock.prototype.equals = function (other) { return other === this; };
+  const locks = {
+    map,
+    putIfAbsent: (key, value) => { if (map.has(key)) return map.get(key); map.set(key, value); return null; },
+    get: key => (map.has(key) ? map.get(key) : null),
+    remove: (key, value) => { if (map.get(key) === value) { map.delete(key); return true; } return false; }
+  };
+  return { Lock, locks, created: () => created };
+}
+
+test('the starts of one conversation run one at a time, and the lock leaves the server store with its last holder', () => {
+  const { Lock, locks } = fakeLocks();
+  const saved = { ReentrantLock: global.ReentrantLock, vibeStartLocks: global.vibeStartLocks, now: global.now };
+  global.ReentrantLock = Lock;
+  global.vibeStartLocks = () => locks;
+  global.now = () => NOW;
+  try {
+    const nested = withVibeStartLock('agent-1', 1000, () => withVibeStartLock('agent-1', 1000, () => locks.map.size));
+    assert.deepEqual(nested, { ran: true, value: { ran: true, value: 1 } }, 'a start within a start of the same conversation goes through');
+    assert.equal(locks.map.size, 0, 'dropped by its last holder');
+    // another start of the conversation holds it past the wait: no second process
+    const busy = new Lock();
+    busy.busy = true;
+    locks.map.set('agent-2', busy);
+    let ran = false;
+    assert.deepEqual(withVibeStartLock('agent-2', 1000, () => { ran = true; }), { ran: false });
+    assert.equal(ran, false);
+    // a waiter keeps the lock in the map for the next start
+    const waited = new Lock();
+    waited.queued = 1;
+    locks.map.set('agent-3', waited);
+    withVibeStartLock('agent-3', 1000, () => null);
+    assert.equal(locks.map.get('agent-3'), waited);
+    // a start without a handle (a new one is made) needs no lock
+    assert.deepEqual(withVibeStartLock('', 1000, () => 'free'), { ran: true, value: 'free' });
+  } finally {
+    Object.assign(global, saved);
+  }
+  assert.match(vibeSource, /var locked = withVibeStartLock\(handle, STARTING_GRACE_MILLIS, function \(\) \{\n\s+startupMark\("start\/lock"\);\n\s+return vibeStartSteps\(options\);/);
+  assert.match(vibeSource, /if \(!lock\.equals\(locks\.get\(handle\)\)\) \{\n\s+lock\.unlock\(\);\n\s+continue;/, 'a lock dropped meanwhile is taken again from the map');
+});

@@ -788,7 +788,11 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   opening again) refreshes the spare's idle time. Each stop writes a "stop" line
   (with `prewarm`) in `agents/vibe/startup-timings.ndjson`, and a start that takes
   a prewarm says `tookPrewarm`. A start finding its conversation's process still
-  starting waits for it. Cover with `node --test tests/vibe_process_guards.test.js`.
+  starting waits for it, and the starts of one handle run one at a time
+  (`withVibeStartLock`, one lock per handle in the server store, step
+  `start/lock`): the panel's background prewarm and a message sent at once each
+  started a vibe-acp, and the one the registry lost ran on, never swept. Cover
+  with `node --test tests/vibe_process_guards.test.js`.
 - Python/Vibe setup is separate from Codex setup. Keep the shared helper logic in
   `agent_bridge_common.js` and provider-specific behavior in the provider files.
 - The `bash` tool of a Studio Vibe home runs `/bin/bash`: `syncVibeBashShell`,
