@@ -65,7 +65,9 @@ test('a step outside a timed call writes nothing', () => {
 
 test('vibeStart and settings are timed around their steps; vibePrompt writes when a prompt arrives', () => {
   assert.match(vibeSource, /C8O\.agentBridge\.vibeStart = function \(options\) \{\n\s+var timer = startupTimer\("start"/);
-  assert.match(vibeSource, /result = vibeStartSteps\(options\);/);
+  // the steps run under the start lock of the conversation (withVibeStartLock): its wait is the step start/lock
+  assert.match(vibeSource, /startupMark\("start\/lock"\);\n\s+return vibeStartSteps\(options\);/);
+  assert.match(vibeSource, /result = locked\.ran \? locked\.value/);
   assert.match(vibeSource, /writeStartupTimings\(startupTimer\("prompt", \{ handle: handle \}\), entry\.workspaceRoot, "received"\);/);
   assert.match(commonSource, /result = agentSettingsSteps\(options\);/);
   for (const step of ['existing', 'setup', 'env', 'sandbox', 'entry', 'acp/initialize', 'settings', 'configure', 'setup/detect', 'setup/config', 'setup/bootstrap', 'setup/skills']) {

@@ -774,13 +774,25 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
 - Agent processes are swept (`sweepRegistry`) at each Vibe start, at most every
   10 s on event reads, and every minute by one daemon reaper thread per engine
   (`ensureAgentReaper`; bump `REAPER_REVISION` when the sweep changes). A process
-  stops when dead, idle beyond its TTL (1 h, 20 min in No Code, at least 1 h in a
-  turn), or prewarmed (`prewarm` on agent_vibe_start, one per user) and idle
-  3 min without its first message. A No Code user keeps at most 3 Vibe
-  processes, least recently used idle one first, never one in a turn. Each stop
-  writes a "stop" line in `agents/vibe/startup-timings.ndjson`. A start finding
-  its conversation's process still starting waits for it. Cover with
-  `node --test tests/vibe_process_guards.test.js`.
+  stops when dead, idle beyond its TTL (1 h; in No Code the No Code idle time; at
+  least 1 h in a turn), or prewarmed (`prewarm` on agent_vibe_start, one per user)
+  and idle the prewarm time without its first message. A No Code user keeps a few
+  Vibe processes and the engine a bounded number, least recently used idle one
+  first, never one in a turn or starting. A new vibe-acp costs 15-20 s on the
+  No Code servers, so the defaults keep processes long; global symbols read at
+  each sweep (`processLimits`) change them, with no restart:
+  `agentbridge.nocode.idle_ttl_seconds` (3600), `agentbridge.vibe.prewarm_ttl_seconds`
+  (1800), `agentbridge.nocode.max_vibe_per_user` (3: two conversations and the
+  spare) and `agentbridge.vibe.max_processes` (16, 0 for no limit; stop reason
+  `global_limit`). A prewarm asked again for the same conversation (the panel
+  opening again) refreshes the spare's idle time. Each stop writes a "stop" line
+  (with `prewarm`) in `agents/vibe/startup-timings.ndjson`, and a start that takes
+  a prewarm says `tookPrewarm`. A start finding its conversation's process still
+  starting waits for it, and the starts of one handle run one at a time
+  (`withVibeStartLock`, one lock per handle in the server store, step
+  `start/lock`): the panel's background prewarm and a message sent at once each
+  started a vibe-acp, and the one the registry lost ran on, never swept. Cover
+  with `node --test tests/vibe_process_guards.test.js`.
 - Python/Vibe setup is separate from Codex setup. Keep the shared helper logic in
   `agent_bridge_common.js` and provider-specific behavior in the provider files.
 - The `bash` tool of a Studio Vibe home runs `/bin/bash`: `syncVibeBashShell`,

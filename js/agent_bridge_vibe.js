@@ -392,7 +392,13 @@
     activeStartupTimer = timer;
     var result = null;
     try {
-      result = vibeStartSteps(options);
+      var handle = trim(options && options.handle);
+      var locked = withVibeStartLock(handle, STARTING_GRACE_MILLIS, function () {
+        startupMark("start/lock");
+        return vibeStartSteps(options);
+      });
+      result = locked.ran ? locked.value
+        : { ok: false, status: "error", phase: "starting", handle: handle, error: "Vibe is still starting this conversation", timestamp: now() };
       return result;
     } finally {
       activeStartupTimer = outer;
@@ -400,6 +406,60 @@
       writeStartupTimings(timer, trim(options && options.workspaceRoot), result ? trim(result.status) : "exception");
     }
   };
+
+  // The starts of one conversation run one at a time. The No Code panel's prewarm (a background request) and a first
+  // message sent at once both found no process for the conversation and each started one: the registry kept the last,
+  // and the other vibe-acp ran on outside it, never swept, until the engine stopped (bench 10/12/2026, Bridge b.47). The
+  // second start now waits for the first, then finds its process. One lock per handle in the server store, dropped by
+  // its last holder; a start of the same handle within a start (the same thread) goes through.
+  var VIBE_START_LOCKS_KEY = "lib_ConvertigoAgentBridge.vibeStartLocks.v1";
+  var ReentrantLock = Packages.java.util.concurrent.locks.ReentrantLock;
+
+  function vibeStartLocks() {
+    var store = getServerStore();
+    if (store === null) {
+      C8O.agentBridge._vibeStartLocks = C8O.agentBridge._vibeStartLocks || new ConcurrentHashMap();
+      return C8O.agentBridge._vibeStartLocks;
+    }
+    var locks = store.get(VIBE_START_LOCKS_KEY);
+    if (locks === null || typeof locks === "undefined") {
+      locks = new ConcurrentHashMap();
+      store.set(VIBE_START_LOCKS_KEY, locks);
+    }
+    return locks;
+  }
+
+  // {ran: true, value: run()} with the start lock of `handle`; {ran: false} when another start held it past maxMs
+  function withVibeStartLock(handle, maxMs, run) {
+    if (!trim(handle).length) {
+      return { ran: true, value: run() };
+    }
+    var locks = vibeStartLocks();
+    var deadline = now() + maxMs;
+    for (;;) {
+      var lock = new ReentrantLock();
+      var held = locks.putIfAbsent(handle, lock);
+      if (held !== null && typeof held !== "undefined") {
+        lock = held;
+      }
+      if (!lock.tryLock(Math.max(0, deadline - now()), TimeUnit.MILLISECONDS)) {
+        return { ran: false };
+      }
+      // its last holder dropped it from the map meanwhile: take the lock the map holds now
+      if (!lock.equals(locks.get(handle))) {
+        lock.unlock();
+        continue;
+      }
+      try {
+        return { ran: true, value: run() };
+      } finally {
+        if (Number(lock.getHoldCount()) === 1 && !lock.hasQueuedThreads()) {
+          locks.remove(handle, lock);
+        }
+        lock.unlock();
+      }
+    }
+  }
 
   // false when the entry is still starting after maxMs
   function waitWhileStarting(entry, maxMs) {
@@ -512,8 +572,13 @@
     }
     // A prewarm never changes a process its conversation already has (a late prewarm call must not reset its model),
     // unless the Convertigo MCP was replaced since it started: it is started again now, not at the user's message.
+    // A prewarm asked again for the same conversation (the panel opened again) keeps its spare process from expiring:
+    // the user is around, and its next conversation takes it.
     if (boolValue(options.prewarm, false) && existing !== null && typeof existing !== "undefined"
         && (existing.status === "starting" || (processAlive(existing.process) && !vibeMcpGenerationStale(existing)))) {
+      if (existing.prewarm === true) {
+        existing.lastAccess = now();
+      }
       return { ok: true, status: "already_running", handle: handle, state: statusOf(existing), timestamp: now() };
     }
     // The prewarm of this conversation may still be starting its process: wait for it rather than start a second one.
@@ -681,6 +746,9 @@
       if (existing.prewarm === true && !boolValue(options.prewarm, false)) {
         // the conversation's first message takes its prewarmed process: the conversation's TTL applies from now on
         existing.prewarm = false;
+        if (activeStartupTimer !== null) {
+          activeStartupTimer.fields.tookPrewarm = true;
+        }
       }
       // its prompt follows: a sweep in between must not take this process for an idle one
       existing.lastAccess = now();
@@ -840,6 +908,8 @@
     var noCode = normalizeSkillProfile(options) === "nocode";
     var ttlMillis = intValue(options.ttlSeconds, noCode ? NOCODE_TTL_SECONDS : DEFAULT_TTL_SECONDS, 30, 86400) * 1000;
     var entry = createEntry(handle, "vibe", "acp", command, cwd, env, ttlMillis, setup.setup.home, credentials, requestedModel || setup.setup.model);
+    // without an explicit ttlSeconds, a No Code process follows the No Code idle time in force (processLimits)
+    entry.noCodeIdleTtl = noCode && !trim(options.ttlSeconds).length;
     // the agent works in the folder of its project; a No Code session in its own folder
     entry.workDir = noCodeSandbox !== null ? cwd : agentWorkingDirectory(options, setup.setup.workspaceRoot);
     // a settings probe (discoverVibeSettings) closes at once and does not count toward the user's limit
@@ -893,7 +963,7 @@
     prepareAgentTempDir(entry, trim(options.conversationId) || handle, options, noCodeSandbox !== null);
     registry.put(handle, entry);
     try {
-      enforceUserLimit(registry, entry);
+      enforceProcessLimits(registry, entry);
     } catch (_ignoreUserLimit) {}
     startupMark("entry");
 

@@ -117,6 +117,41 @@ C8O.agentBridgeSymbolsCatalog = (function () {
       "Quando un modello Vibe scrive una chiamata a uno strumento e i suoi argomenti come testo invece di farla, Tigo gli chiede ancora una volta di farla (1) o lascia terminare il turno (0). Ogni nuovo tentativo è una richiesta a pagamento in più.",
       "当 Vibe 模型以文本形式写出工具调用及其参数而没有实际调用时，Tigo 会再要求它调用一次（1），或让本轮结束（0）。每次重试都会多一次付费请求。"));
 
+  // ---- Lifetimes of the Vibe processes (js/agent_bridge_common.js, processLimits) -----------------------------------------
+  // server: each kept process holds memory on the server; each stopped one costs the next user a 15-20 s start.
+  s("agentbridge.nocode.idle_ttl_seconds", "number", "3600", { advanced: true },
+    texts("Idle time of a No Code agent", "Inactivité d'un agent No Code", "Inactividad de un agente No Code", "Inattività di un agente No Code", "No Code 代理的空闲时间"),
+    texts(
+      "Seconds a No Code conversation's agent process stays alive without activity, 60 to 86400. A conversation reopened within this time answers at once; after it, its agent starts again (15-20 s on a loaded server). Read at each check of the processes, every minute.",
+      "Secondes pendant lesquelles le processus de l'agent d'une conversation No Code reste en vie sans activité, de 60 à 86400. Une conversation rouverte dans ce délai répond tout de suite ; au-delà, son agent redémarre (15 à 20 s sur un serveur chargé). Lu à chaque contrôle des processus, toutes les minutes.",
+      "Segundos que el proceso del agente de una conversación No Code sigue vivo sin actividad, de 60 a 86400. Una conversación reabierta dentro de este plazo responde enseguida; después, su agente vuelve a arrancar (15-20 s en un servidor cargado). Se lee en cada control de los procesos, cada minuto.",
+      "Secondi durante i quali il processo dell'agente di una conversazione No Code resta attivo senza attività, da 60 a 86400. Una conversazione riaperta entro questo tempo risponde subito; dopo, il suo agente riparte (15-20 s su un server carico). Letto a ogni controllo dei processi, ogni minuto.",
+      "No Code 会话的代理进程在无活动时保持运行的秒数，60 到 86400。在此时间内重新打开的会话会立即响应；超过后，其代理需重新启动（在负载较高的服务器上需 15-20 秒）。每分钟检查进程时读取。"));
+  s("agentbridge.vibe.prewarm_ttl_seconds", "number", "1800", { advanced: true, readers: ["lib_ConvertigoAgentBridge", "lib_ConvertigoAssistant"] },
+    texts("Life of the prepared agent", "Durée de l'agent préparé", "Duración del agente preparado", "Durata dell'agente preparato", "预备代理的存活时间"),
+    texts(
+      "Seconds the agent prepared for a user's next No Code conversation (started when the Tigo panel opens) waits for its first message, 60 to 86400. A new conversation within this time answers at once, without the 15-20 s start of an agent.",
+      "Secondes pendant lesquelles l'agent préparé pour la prochaine conversation No Code d'un utilisateur (démarré à l'ouverture du panneau Tigo) attend son premier message, de 60 à 86400. Une nouvelle conversation dans ce délai répond tout de suite, sans les 15 à 20 s de démarrage d'un agent.",
+      "Segundos que el agente preparado para la próxima conversación No Code de un usuario (iniciado al abrir el panel de Tigo) espera su primer mensaje, de 60 a 86400. Una nueva conversación dentro de este plazo responde enseguida, sin los 15-20 s de arranque de un agente.",
+      "Secondi durante i quali l'agente preparato per la prossima conversazione No Code di un utente (avviato all'apertura del pannello Tigo) attende il primo messaggio, da 60 a 86400. Una nuova conversazione entro questo tempo risponde subito, senza i 15-20 s di avvio di un agente.",
+      "为用户下一次 No Code 会话预备的代理（打开 Tigo 面板时启动）等待第一条消息的秒数，60 到 86400。在此时间内开始的新会话会立即响应，无需代理 15-20 秒的启动时间。"));
+  s("agentbridge.nocode.max_vibe_per_user", "number", "3", { advanced: true },
+    texts("Agents kept per No Code user", "Agents gardés par utilisateur No Code", "Agentes mantenidos por usuario No Code", "Agenti mantenuti per utente No Code", "每个 No Code 用户保留的代理数"),
+    texts(
+      "Agent processes one No Code user keeps alive, 1 to 50: by default two conversations and the agent prepared for the next one. Above it, the least recently used idle one stops; never one that is working.",
+      "Processus d'agent qu'un utilisateur No Code garde en vie, de 1 à 50 : par défaut deux conversations et l'agent préparé pour la suivante. Au-delà, le moins récemment utilisé parmi les inactifs s'arrête ; jamais un agent au travail.",
+      "Procesos de agente que un usuario No Code mantiene vivos, de 1 a 50: por defecto dos conversaciones y el agente preparado para la siguiente. Por encima, se detiene el inactivo usado hace más tiempo; nunca uno que está trabajando.",
+      "Processi di agente che un utente No Code mantiene attivi, da 1 a 50: per impostazione predefinita due conversazioni e l'agente preparato per la successiva. Oltre, si ferma quello inattivo usato meno di recente; mai uno al lavoro.",
+      "单个 No Code 用户保持运行的代理进程数，1 到 50：默认为两个会话加上为下一个会话预备的代理。超过时，停止最久未使用的空闲进程；正在工作的进程绝不会被停止。"));
+  s("agentbridge.vibe.max_processes", "number", "16", { advanced: true },
+    texts("Agents kept on the server", "Agents gardés sur le serveur", "Agentes mantenidos en el servidor", "Agenti mantenuti sul server", "服务器上保留的代理数"),
+    texts(
+      "Vibe agent processes the server keeps alive for all its users, 0 for no limit, at most 1000. Above it, the least recently used idle one stops, whoever its user; never one that is working or starting. Each process holds about 0.2 GB of memory.",
+      "Processus d'agent Vibe que le serveur garde en vie pour tous ses utilisateurs, 0 pour aucune limite, 1000 au plus. Au-delà, le moins récemment utilisé parmi les inactifs s'arrête, quel que soit son utilisateur ; jamais un agent au travail ou en démarrage. Chaque processus occupe environ 0,2 Go de mémoire.",
+      "Procesos de agente Vibe que el servidor mantiene vivos para todos sus usuarios, 0 para ningún límite, 1000 como máximo. Por encima, se detiene el inactivo usado hace más tiempo, sea cual sea su usuario; nunca uno que trabaja o arranca. Cada proceso ocupa unos 0,2 GB de memoria.",
+      "Processi di agente Vibe che il server mantiene attivi per tutti i suoi utenti, 0 per nessun limite, al massimo 1000. Oltre, si ferma quello inattivo usato meno di recente, qualunque sia il suo utente; mai uno al lavoro o in avvio. Ogni processo occupa circa 0,2 GB di memoria.",
+      "服务器为所有用户保持运行的 Vibe 代理进程数，0 表示不限制，最多 1000。超过时，停止最久未使用的空闲进程，无论属于哪个用户；正在工作或启动中的进程绝不会被停止。每个进程约占 0.2 GB 内存。"));
+
   function copy(value) {
     return JSON.parse(JSON.stringify(value));
   }

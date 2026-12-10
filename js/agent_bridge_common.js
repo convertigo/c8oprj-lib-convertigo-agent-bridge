@@ -183,16 +183,31 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var VIBE_COMPACTION_PROMPT_ID = "convertigo_compact";
   var FALLBACK_FLOW_MCP_PATH = "/api/flow-mcp";
   var DEFAULT_TTL_SECONDS = 3600;
-  // How long agent processes live and how many Vibe processes a No Code user keeps (see sweepRegistry).
-  var NOCODE_TTL_SECONDS = 1200;
-  var PREWARM_TTL_MILLIS = 180000;
+  // How long Vibe processes live and how many stay (see sweepRegistry). A new vibe-acp costs 15-20 s on the No Code
+  // servers (test-nocode 10/12/2026: 11-15 s until it answers initialize, its venv on NFS, 4 CPUs at a load of 3.5-4):
+  // a process kept is a conversation that answers at once. The defaults below give way to global symbols, read at each
+  // sweep (lifetimeSymbol):
+  // - agentbridge.nocode.idle_ttl_seconds: a No Code conversation's process idle this long stops (was 20 min);
+  // - agentbridge.vibe.prewarm_ttl_seconds: a prewarmed process (the spare a user's next conversation takes) idle this
+  //   long without its first message stops (was 3 min: 164 of 273 prewarms on test-nocode expired unused, and 14 of the
+  //   25 new conversations that paid a cold start came after their user's prewarm expired);
+  // - agentbridge.nocode.max_vibe_per_user: Vibe processes of one No Code user (2 conversations and the spare);
+  // - agentbridge.vibe.max_processes: Vibe processes of the engine, 0 for no limit. Above it the least recently used idle
+  //   process stops ("global_limit"), never one in a turn or starting.
+  var NOCODE_TTL_SECONDS = 3600;
+  var PREWARM_TTL_SECONDS = 1800;
   var NOCODE_MAX_VIBE_PER_USER = 3;
+  var VIBE_MAX_PROCESSES = 16;
+  var NOCODE_TTL_SYMBOL = "agentbridge.nocode.idle_ttl_seconds";
+  var PREWARM_TTL_SYMBOL = "agentbridge.vibe.prewarm_ttl_seconds";
+  var NOCODE_MAX_VIBE_PER_USER_SYMBOL = "agentbridge.nocode.max_vibe_per_user";
+  var VIBE_MAX_PROCESSES_SYMBOL = "agentbridge.vibe.max_processes";
   var STARTING_GRACE_MILLIS = 150000;
   var SWEEP_MIN_INTERVAL_MILLIS = 10000;
   var SWEEP_CLOCK_KEY = "lib_ConvertigoAgentBridge.sweepClock.v1";
   var REAPER_PROPERTY = "lib_ConvertigoAgentBridge.reaper";
   // Bump it when the sweep changes: the reaper thread of an older revision then stops at its next tick.
-  var REAPER_REVISION = "1";
+  var REAPER_REVISION = "2";
   var REAPER_PERIOD_MILLIS = 60000;
   var RUNTIME_UPDATE_CACHE_KEY = "lib_ConvertigoAgentBridge.runtimeUpdateCache.v1";
   var RUNTIME_UPDATE_CACHE_FILE = "runtime-update-checks.json";
@@ -18985,15 +19000,42 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // The sweep of the agent processes, at each Vibe start, at most every 10 s on event reads and every minute on the
   // reaper thread. Vibe processes used to live until the engine stopped: only Codex and Claude starts swept, and the No
   // Code server kept every conversation's vibe-acp (165 MB each). A process stops when it is dead, idle longer than its
-  // TTL (1 h, 20 min in No Code, never less than 1 h during a turn), or prewarmed and idle 3 min without its first
-  // message; a No Code user keeps at most 3 Vibe processes, the least recently used idle one stopping first, never one
-  // in a turn. Each stop writes a "stop" line in agents/vibe/startup-timings.ndjson.
+  // TTL (1 h, the No Code idle time in No Code, never less than 1 h during a turn), or prewarmed and idle the prewarm
+  // time without its first message; a No Code user keeps a few Vibe processes and the engine a bounded number, the least
+  // recently used idle one stopping first, never one in a turn. The times and counts are those of processLimits(). Each
+  // stop writes a "stop" line in agents/vibe/startup-timings.ndjson.
   C8O.agentBridge.sweepExpired = function (options) {
     return sweepRegistry(getRegistry(), options);
   };
 
+  // a whole number from the global symbol `name` within [min, max]; `fallback` when it is unset, blank or not a number
+  function lifetimeSymbol(name, fallback, min, max) {
+    var value = "";
+    try {
+      var symbol = Packages.com.twinsoft.convertigo.engine.Engine.theApp.databaseObjectsManager.symbolsGetValue(name);
+      value = symbol === null || typeof symbol === "undefined" ? "" : trim(String(symbol));
+    } catch (_ignoreLifetimeSymbol) {}
+    return /^\d+$/.test(value) ? Math.min(max, Math.max(min, Number(value))) : fallback;
+  }
+
+  // The lifetimes and counts in force, read from their global symbols at each call (see NOCODE_TTL_SECONDS).
+  function processLimits() {
+    return {
+      noCodeIdleTtlMs: lifetimeSymbol(NOCODE_TTL_SYMBOL, NOCODE_TTL_SECONDS, 60, 86400) * 1000,
+      prewarmTtlMs: lifetimeSymbol(PREWARM_TTL_SYMBOL, PREWARM_TTL_SECONDS, 60, 86400) * 1000,
+      maxVibePerUser: lifetimeSymbol(NOCODE_MAX_VIBE_PER_USER_SYMBOL, NOCODE_MAX_VIBE_PER_USER, 1, 50),
+      maxVibeProcesses: lifetimeSymbol(VIBE_MAX_PROCESSES_SYMBOL, VIBE_MAX_PROCESSES, 0, 1000)
+    };
+  }
+
+  // the idle time after which the sweep stops this entry: a No Code Vibe started without an explicit ttlSeconds follows
+  // the No Code idle time in force (agentbridge.nocode.idle_ttl_seconds), the others keep the TTL they started with
+  function entryTtlMillis(entry, limits) {
+    return entry.noCodeIdleTtl === true ? limits.noCodeIdleTtlMs : Number(entry.ttlMillis || 0);
+  }
+
   // why the sweep stops an entry, or null to keep it
-  function sweepVerdict(entry, current, hardIdle) {
+  function sweepVerdict(entry, current, hardIdle, limits) {
     if (entry.status === "starting" && current - Number(entry.createdAt || 0) < STARTING_GRACE_MILLIS) {
       return null;
     }
@@ -19004,11 +19046,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (!processAlive(entry.process)) {
       return "dead";
     }
+    limits = limits || processLimits();
     var idle = current - Number(entry.lastAccess || 0);
-    if (entry.prewarm === true && idle > PREWARM_TTL_MILLIS) {
+    if (entry.prewarm === true && idle > limits.prewarmTtlMs) {
       return "prewarm_expired";
     }
-    var ttl = Number(entry.ttlMillis || 0);
+    var ttl = entryTtlMillis(entry, limits);
     if (entry.turnActive === true && ttl > 0) {
       ttl = Math.max(ttl, DEFAULT_TTL_SECONDS * 1000);
     }
@@ -19024,20 +19067,40 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       && (entry.status === "starting" || entry.status === "running");
   }
 
-  // the entries to stop for a user above the limit: least recently used first, never one in a turn, starting or kept
-  function userLimitVictims(entries, keep) {
+  // a Vibe process of a conversation or a prewarm, which counts toward the engine's limit (not a settings probe)
+  function countsTowardGlobalLimit(entry) {
+    return entry.provider === "vibe" && entry.settingsProbe !== true
+      && (entry.status === "starting" || entry.status === "running");
+  }
+
+  // The entries to stop so that `entries` keep at most `max`: least recently used first, never one in a turn, starting
+  // or kept. Fewer when too many are busy: a turn never loses its process to a limit.
+  function limitVictims(entries, keep, max) {
     var count = entries.length;
+    if (max <= 0 || count <= max) {
+      return [];
+    }
     var candidates = entries.filter(function (entry) {
       return entry !== keep && entry.status === "running" && entry.turnActive !== true;
     }).sort(function (a, b) {
       return Number(a.lastAccess || 0) - Number(b.lastAccess || 0);
     });
     var victims = [];
-    for (var i = 0; i < candidates.length && count > NOCODE_MAX_VIBE_PER_USER; i++) {
+    for (var i = 0; i < candidates.length && count > max; i++) {
       victims.push(candidates[i]);
       count--;
     }
     return victims;
+  }
+
+  // the entries to stop for a user above the limit: least recently used first, never one in a turn, starting or kept
+  function userLimitVictims(entries, keep, limits) {
+    return limitVictims(entries, keep, (limits || processLimits()).maxVibePerUser);
+  }
+
+  // the Vibe entries to stop for the engine above its limit (agentbridge.vibe.max_processes), whoever their user
+  function globalLimitVictims(entries, keep, limits) {
+    return limitVictims(entries.filter(countsTowardGlobalLimit), keep, (limits || processLimits()).maxVibeProcesses);
   }
 
   function registryEntries(registry) {
@@ -19068,6 +19131,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       handle: entry.handle,
       provider: entry.provider,
       reason: reason,
+      prewarm: entry.prewarm === true,
       idleMs: idle,
       aliveMs: current - Number(entry.createdAt || current)
     }), entry.workspaceRoot, reason);
@@ -19079,41 +19143,47 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     options = options || {};
     var hardIdle = intValue(options.maxIdleSeconds, 0, 0, 86400) * 1000;
     var keepHandle = trim(options.keep);
+    var limits = processLimits();
     var current = now();
     var stopped = [];
     var kept = [];
     var byUser = {};
+    var keepEntry = null;
     var entries = registryEntries(registry);
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i];
-      var reason = String(entry.handle) === keepHandle ? null : sweepVerdict(entry, current, hardIdle);
+      var reason = String(entry.handle) === keepHandle ? null : sweepVerdict(entry, current, hardIdle, limits);
       if (reason !== null) {
         stopped.push(stopSweptEntry(registry, entry, reason, current));
         continue;
       }
       kept.push(entry);
+      if (String(entry.handle) === keepHandle) {
+        keepEntry = entry;
+      }
       if (countsTowardUserLimit(entry)) {
         (byUser[entry.ownerKey] = byUser[entry.ownerKey] || []).push(entry);
       }
     }
     for (var owner in byUser) {
       if (Object.prototype.hasOwnProperty.call(byUser, owner)) {
-        var keep = null;
-        for (var k = 0; k < byUser[owner].length; k++) {
-          if (String(byUser[owner][k].handle) === keepHandle) {
-            keep = byUser[owner][k];
-          }
-        }
-        var victims = userLimitVictims(byUser[owner], keep);
+        var keep = byUser[owner].indexOf(keepEntry) >= 0 ? keepEntry : null;
+        var victims = userLimitVictims(byUser[owner], keep, limits);
         for (var v = 0; v < victims.length; v++) {
           stopped.push(stopSweptEntry(registry, victims[v], "user_limit", current));
           kept.splice(kept.indexOf(victims[v]), 1);
         }
       }
     }
+    var globalVictims = globalLimitVictims(kept, keepEntry, limits);
+    for (var g = 0; g < globalVictims.length; g++) {
+      stopped.push(stopSweptEntry(registry, globalVictims[g], "global_limit", current));
+      kept.splice(kept.indexOf(globalVictims[g]), 1);
+    }
     return {
       ok: true,
       status: "ok",
+      limits: limits,
       stopped: stopped,
       kept: kept.map(function (entry) { return statusOf(entry); }),
       timestamp: current
@@ -19122,7 +19192,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   // A new Vibe process of a No Code user: the user's other prewarm, if this one is a prewarm, and the least recently
   // used idle processes above the limit stop.
-  function enforceUserLimit(registry, entry) {
+  function enforceUserLimit(registry, entry, limits) {
     if (!countsTowardUserLimit(entry)) {
       return [];
     }
@@ -19142,9 +19212,25 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       mine.push(other);
     }
     mine.push(entry);
-    var victims = userLimitVictims(mine, entry);
+    var victims = userLimitVictims(mine, entry, limits);
     for (var v = 0; v < victims.length; v++) {
       stopped.push(stopSweptEntry(registry, victims[v], "user_limit", current));
+    }
+    return stopped;
+  }
+
+  // A new Vibe process: the user's limit (enforceUserLimit), then the engine's: above agentbridge.vibe.max_processes the
+  // least recently used idle Vibe processes of any user stop, never the new one.
+  function enforceProcessLimits(registry, entry) {
+    var limits = processLimits();
+    var stopped = enforceUserLimit(registry, entry, limits);
+    if (!countsTowardGlobalLimit(entry)) {
+      return stopped;
+    }
+    var current = now();
+    var victims = globalLimitVictims(registryEntries(registry), entry, limits);
+    for (var v = 0; v < victims.length; v++) {
+      stopped.push(stopSweptEntry(registry, victims[v], "global_limit", current));
     }
     return stopped;
   }
