@@ -6621,7 +6621,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return [
         "# Convertigo No Code Agent Instructions",
         "You are embedded in C8Oforms, not Eclipse Studio. Follow skills/convertigo-nocode/SKILL.md before working, and read the drawer files it names, next to it, when it says: they are part of that skill.",
-        "Use only the no-code tools that skill allows: nocode-app-create, nocode-form-*, nocode-baserow-*, nocode-attachment-read for the files the user attaches, nocode-report-create when it is listed, and answer-page for the next pages of a long answer (partialAnswer). A No Code session has no log-view and no other Convertigo tool.",
+        "Use only the no-code tools that skill allows: nocode-app-create, nocode-form-*, nocode-baserow-*, nocode-attachment-read for the files the user attaches, nocode-report-create when it is listed, answer-page for the next pages of a long answer (partialAnswer), next-steps for the offers that end a turn, and the project tools nocode-requests-update, nocode-decision-ask, nocode-validation-ask and nocode-publish-ask when they are listed. A No Code session has no log-view and no other Convertigo tool.",
+        "A decision, a validation or a go asked with a project tool ends your turn: write one sentence, stop, and read the user's answer in the next message, whose turn context says what it answers. When a project tool answers panel_unsupported, ask in your text instead: one question, no card.",
         "For a new application over business records (a list of records with its entry form, detail or dashboard), call nocode-app-create once with the business spec before anything else, then change its result with nocode-form-edit. A form or a questionnaire asked alone is not one.",
         "Never fall back to requestable-execute, databaseobject-*, project tools, batch wrappers, shell, raw HTTP, or filesystem access to read or modify forms.",
         AGENT_TEMP_DIR_RULE.replace(/^- /, ""),
@@ -15596,6 +15597,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         entry.turnWriteRefused = false;
         entry.turnInterrupted = false;
         entry.turnActed = false;
+        entry.turnAskedUser = false;
         entry.turnToolCalls = 0;
         entry.gatewayBudgetRefusal = null;
         entry.gatewayBudgetProbed = false;
@@ -16762,6 +16764,17 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // A call that only reads (a tree, a list, a file, a guide, the lint) is not the agent acting on the project: a turn
   // that only read and ends on a plan is answering a question, not stopping mid-way.
   var VIBE_READ_TOOL = /(?:^|[._\-])(?:get|list|search|read|status|describe|find|lint|audit|view|snapshot|tabs|screenshot|evaluate|resources_read)(?:$|[._\-])|^(?:read_file|grep|search_tool_functions|todo|skill|web_fetch|web_search|run_typescript)$/i;
+  // The cards of the Tigo panel write nothing in a project or an application: the offers under an answer (next-steps) and
+  // the project mode of No Code (MCP js/nocode_pm_tools.js: its list of requests, a decision, a validation, the go). A
+  // turn that ends on one of them waits for the user's answer: it is not the agent announcing a step it did not take.
+  var VIBE_CARD_TOOL = /(?:^|[._])(?:next[_-]steps|nocode[_-](?:requests[_-]update|decision[_-]ask|validation[_-]ask|publish[_-]ask))$/i;
+  // Of those, the cards that ask the user (a decision, a validation, the go): when one is the last call of the turn, the
+  // turn waits for the user's answer, even after a write and an announcing last sentence.
+  var VIBE_ASK_TOOL = /(?:^|[._])nocode[_-](?:decision|validation|publish)[_-]ask$/i;
+
+  function vibeToolAsksUser(title) {
+    return VIBE_ASK_TOOL.test(trim(String(title || "").split(/[\s:(]/)[0]));
+  }
 
   // A shell command may be a read too: it does not count (if in doubt, no nudge).
   function vibeToolActs(title) {
@@ -16769,7 +16782,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (/^(?:write_file|edit)$/i.test(name)) {
       return true;
     }
-    return /^[A-Za-z][A-Za-z0-9]*[_.][A-Za-z0-9_.\-]*$/.test(name) && !VIBE_READ_TOOL.test(name);
+    return /^[A-Za-z][A-Za-z0-9]*[_.][A-Za-z0-9_.\-]*$/.test(name) && !VIBE_READ_TOOL.test(name) && !VIBE_CARD_TOOL.test(name);
   }
 
   function rememberVibeToolName(entry, title) {
@@ -17059,7 +17072,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     // An announcement only after the turn acted: a plan or an explanation asked by the user ends on "ensuite, je
     // créerai..." with no call, or after reads only, and a nudge would push the agent into changing the project.
-    return entry.turnActed === true && vibeAnnouncesNextStep(text) ? { reason: "announcement", tool: "", text: text } : null;
+    // A turn whose last call is a card that asks the user (MCP nocode-decision-ask, -validation-ask, -publish-ask) waits
+    // for their answer: never pushed on.
+    return entry.turnActed === true && entry.turnAskedUser !== true && vibeAnnouncesNextStep(text) ? { reason: "announcement", tool: "", text: text } : null;
   }
 
   function sendVibeTurnNudge(entry, message) {
@@ -18059,7 +18074,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   // The new process of a restart in place takes the old one's event stream (the same list and cursor: the Assistant
   // reads on) and its turn; the old entry pushes nothing more.
-  var VIBE_ADOPTED_TURN_FIELDS = ["turnActive", "turnRequestId", "turnNudges", "turnPrintedCallRetries", "turnActed", "turnToolCalls",
+  var VIBE_ADOPTED_TURN_FIELDS = ["turnActive", "turnRequestId", "turnNudges", "turnPrintedCallRetries", "turnActed", "turnAskedUser", "turnToolCalls",
     "turnWriteRefused", "turnStartedAt", "turnMcpRestarts", "turnMcpResumes", "turnPromptBlocks", "turnPromptMessageId",
     "turnProofNudges", "turnBrowserProofAt",
     "planEntries", "seenToolNames", "gatewayBudgetRefusal", "gatewayBudgetProbed", "mcpConversationId"];
@@ -18149,6 +18164,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       if (vibeToolActs(eventData.title)) {
         entry.turnActed = true;
       }
+      // the last call of the turn decides whether it waits for the user (a card that asks)
+      entry.turnAskedUser = vibeToolAsksUser(eventData.title);
       pushEvent(entry, "tool/start", eventData);
       return;
     }
