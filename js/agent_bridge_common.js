@@ -531,11 +531,46 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS, a presence read now reads /models again, the list only, with short
   // timeouts: a new model has no efforts until a full read probes it (a full read probes the new models only, as
   // before); a gateway that does not answer leaves the cached list; either way listAt makes the next presence reads
-  // wait the same delay again. Without a cached list it stays offline, as before.
+  // wait the same delay again. Without a usable list (none yet on a new server, or one read on another gateway when the
+  // symbol agentbridge.gateway.url changed) it offered the default model only, with the levels of the Vibe catalog: the
+  // panel showed one model and a level its turn did not run at (11/12). It now reads /models once the same way, writes
+  // the list with at 0 (no full read yet: the next one probes the efforts), and remembers a gateway that did not answer
+  // so that each panel start does not wait on it again before the delay.
   var GATEWAY_MODELS_PRESENCE_TIMEOUTS = { connect: 1500, socket: 2500 };
+  var gatewayPresenceListAttempts = {};
+
+  function forgetGatewayPresenceListAttempts() {
+    gatewayPresenceListAttempts = {};
+  }
+
+  // No usable list for this gateway: its models read once, the list only, with the short timeouts. null when the gateway
+  // gives none (no key, no answer, an empty list): the default model stays offered, and the gateway is not asked again
+  // before the delay.
+  function firstGatewayModelList(options, vibeHome) {
+    var url = convertigoGatewayUrl(options);
+    var tried = Number(gatewayPresenceListAttempts[url]) || 0;
+    if (tried > 0 && now() - tried < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) {
+      return null;
+    }
+    gatewayPresenceListAttempts[url] = now();
+    var apiKey = "";
+    try { apiKey = convertigoGatewayApiKey(options, vibeHome); } catch (_ignoreFirstListKey) {}
+    if (!apiKey.length) { return null; }
+    var fetched = fetchConvertigoGatewayModelIds(options, apiKey, GATEWAY_MODELS_PRESENCE_TIMEOUTS);
+    if (!fetched.length) { return null; }
+    var known = { at: 0, listAt: now(), keySha: "", models: fetched, efforts: {}, effortsAt: {}, refused: {} };
+    try { writeConvertigoGatewayModelsCache(options, known); } catch (_ignoreFirstListWrite) {}
+    return known;
+  }
 
   function refreshedGatewayModelList(options, vibeHome, cached) {
-    if (cached === null || boolValue(options.dryRun, false) || now() - Math.max(Number(cached.at) || 0, Number(cached.listAt) || 0) < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) {
+    if (boolValue(options.dryRun, false)) {
+      return cached;
+    }
+    if (cached === null) {
+      return firstGatewayModelList(options, vibeHome);
+    }
+    if (now() - Math.max(Number(cached.at) || 0, Number(cached.listAt) || 0) < CONVERTIGO_LLM_GATEWAY_MODELS_CACHE_MS) {
       return cached;
     }
     var apiKey = "";
@@ -10266,15 +10301,16 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         // set): Mistral Large 4 was offered GLM 5.3's high, GLM 5.3 a session's low. Its own default
         // (VIBE_MODEL_DEFAULT_THINKING), else the profile's, clamped to what it accepts: the default no session moves.
         model.defaultReasoning = vibeDefaultThinkingFor(usableLevels, vibeModelDefaultThinking(alias) || CONVERTIGO_LLM_GATEWAY_THINKING);
-      }
-      // A model the gateway declares no efforts for keeps the levels of the cached catalog:
-      // sweep `off` out of those too, and off the default.
-      model.reasoningLevels = offeredReasoningLevels(model.reasoningLevels);
-      if (model.reasoningLevels.length) {
-        model.defaultReasoning = vibeDefaultThinkingFor(
-          reasoningLevelIds(model.reasoningLevels),
-          vibeModelDefaultThinking(alias) || model.defaultReasoning || CONVERTIGO_LLM_GATEWAY_THINKING
-        );
+        // ... and the level shown is the one its turn runs at when nobody chose one (vibeGatewayModelSpecs: thinking)
+        var applied = gatewayEffortFor(vibeModelDefaultThinking(alias) || CONVERTIGO_LLM_GATEWAY_THINKING, normalizeGatewayEfforts(efforts[alias]));
+        if (applied.length && usableLevels.indexOf(applied) >= 0) { model.defaultReasoning = applied; }
+        model.reasoningLevels = offeredReasoningLevels(model.reasoningLevels);
+      } else {
+        // Efforts not probed yet (a first presence read lists the models only): the levels of the Vibe catalog are not
+        // what this model accepts, and the panel showed one of them while the turn ran at another (11/12). No level is
+        // offered until a full read probes them; the default is the level its turn applies.
+        model.reasoningLevels = [];
+        model.defaultReasoning = gatewayEffortFor(vibeModelDefaultThinking(alias) || CONVERTIGO_LLM_GATEWAY_THINKING, null);
       }
       model.provider = "convertigo";
       model.supportsImages = gatewayModelSupportsImages(alias);

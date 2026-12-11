@@ -105,11 +105,8 @@ test("a gateway that does not answer leaves the cached list, and is not asked ag
   }, { at: 1000000 - TTL - 1, keySha: "fingerprint", models: [GLM, LARGE], efforts: EFFORTS, effortsAt: {} });
 });
 
-test("without a cached list a presence read stays offline, and a dry run never calls", () => {
-  server(({ calls }) => {
-    assert.deepEqual(convertigoGatewayModelNames(presence, ""), [CONVERTIGO_LLM_GATEWAY_MODEL]);
-    assert.equal(calls.fetch.length, 0);
-  });
+// Without a cached list, a presence read now reads /models once (tests/gateway_presence_first_read.test.js).
+test("a dry run never calls", () => {
   server(({ calls }) => {
     assert.deepEqual(convertigoGatewayModelNames({ runtimePresenceOnly: "true", dryRun: "true" }, ""), [GLM, LARGE]);
     assert.equal(calls.fetch.length, 0);

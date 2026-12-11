@@ -60,12 +60,15 @@ test("the settings offer pre-selects medium for Mistral Large 4, whatever level 
   }
 });
 
-test("where the gateway refuses medium, Mistral Large 4 goes up to high; with unprobed efforts, its catalog levels decide", () => {
+test("where the gateway refuses medium, Mistral Large 4 goes up to high; with unprobed efforts, no level and the level its turn runs at", () => {
   const refused = s.applyGatewayOfferToProvider(cachedOffer("low", { "glm-5-3": PROBED["glm-5-3"], "mistral-large-4": ["low", "high"] }));
   assert.equal(defaults(refused)["mistral-large-4"], "high");
   assert.deepEqual(Array.from(refused.models[1].reasoningLevels, (l) => l.id), ["low", "high"]);
+  // 11/12: the cached catalog offered medium while the turn, its efforts unknown, ran at high (gatewayEffortFor)
   const unprobed = s.applyGatewayOfferToProvider(cachedOffer("high", { "glm-5-3": PROBED["glm-5-3"] }));
-  assert.equal(defaults(unprobed)["mistral-large-4"], "medium", "the cached catalog offers medium");
+  assert.equal(unprobed.models[1].reasoningLevels.length, 0, "no level before the probe");
+  const turn = s.vibeGatewayModelSpecs({ gatewayModelIds: ["mistral/mistral-large-4"], gatewayModelEfforts: {} }, "")[0].thinking;
+  assert.equal(defaults(unprobed)["mistral-large-4"], turn, "the default shown is the level its turn runs at");
 });
 
 test("config.toml: Mistral Large 4 is declared on medium; an explicit llmGatewayThinking still applies to every model", () => {
