@@ -264,7 +264,9 @@ test("a key an agent printed never travels in an event of the Bridge", () => {
 
 test("the gateway's refusal of a user's key does not point at the server key file", () => {
   const source = fs.readFileSync(path.join(root, "js/agent_bridge_common.js"), "utf8");
-  assert.match(source, /convertigoGatewayKeyRejected = \(gatewayStatus === 401 \|\| gatewayStatus === 403\) && !userGatewayKeysOn\(options\);/);
+  assert.match(source, /var perUser = userGatewayKeysOn\(options\);/);
+  assert.match(source, /convertigoGatewayKeyRejected = verdict === "rejected" && !perUser;/);
+  assert.match(source, /convertigoGatewayBlocked = verdict === "blocked" && !perUser \?/);
 });
 
 test("the operator may point the agents at another gateway: https, or http on this machine only", () => {

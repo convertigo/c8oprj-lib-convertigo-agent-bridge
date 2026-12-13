@@ -1089,6 +1089,15 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   `CONVERTIGO_LLM_API_KEY_SOURCE`; clearing it goes back to the file. Never log or
   return the value. See `docs/nocode-user-keys.md`; run
   `node --test tests/gateway_key_symbol.test.js`.
+- A refusal of the gateway is the key's only when it comes from the gateway (`gatewayAccessVerdict`): a 401, or a 403
+  whose body is a LiteLLM error (`{"error": {...}}`; an invalid key answers 401 `token_not_found_in_db`). Any other 403
+  (HTML, empty, another JSON), a 407 and a CONNECT the proxy refused (`TunnelRefusedException`) are the network in
+  front of it: the Convertigo provider's authentication is `status: "blocked"` (`blockedGatewayAuthentication`,
+  action `convertigo_network`, `httpStatus`, `gatewayHost`), never "rejected". Messages and the engine log name the
+  status and the gateway's host only (log: content type and json/html/empty, never the body, a header or the url).
+  Vibe takes any 401 or 403 for a refused credential: a gateway turn refused that way asks `/models` once a minute per
+  conversation (`gatewayTurnAccessBlocked`) and answers `gateway_blocked:` when the network refused it. Per-user keys
+  keep their state (log only). Run `node --test tests/gateway_blocked_by_network.test.js`.
 - The « Server symbols » page of the C8Oforms administration shows the `agentbridge.` symbols through the
   private sequence `SymbolsCatalog` (`js/symbols_catalog.js`: `{ library, version, symbols }`, never a value,
   labels and descriptions in en, fr, es, it, zh-CN). A new `agentbridge.` symbol read by the code goes into that

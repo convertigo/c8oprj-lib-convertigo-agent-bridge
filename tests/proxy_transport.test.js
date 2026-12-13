@@ -135,9 +135,11 @@ test('gateway metadata uses the engine proxy client and closes responses on succ
   } } } };
   assert.deepEqual(Array.from(s.fetchConvertigoGatewayModelIds({}, 'synthetic-invalid-key')), ['test/model']);
   assert.equal(streamClosed, 1);
+  // the body is not a LiteLLM error: only the 401 reads as a refused key, a 403 or a 407 as the network
   for (status of [401, 403, 407, 500]) {
     assert.equal(s.fetchConvertigoGatewayModelIds({}, 'synthetic-invalid-key').length, 0);
-    assert.equal(s.convertigoGatewayKeyRejected, status === 401 || status === 403);
+    assert.equal(s.convertigoGatewayKeyRejected, status === 401);
+    assert.equal(s.convertigoGatewayBlocked === null ? 0 : s.convertigoGatewayBlocked.status, status === 403 || status === 407 ? status : 0);
   }
   assert.equal(executed, 5); assert.equal(configured, 5); assert.equal(closed, 5);
   s.Engine.theApp.httpClient4.execute = () => { throw new Error('proxy unreachable'); };
