@@ -452,9 +452,115 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   var convertigoGatewayKeyRejected = false;
+  // The last /models answer of the gateway that the network gave instead of the gateway (gatewayAccessVerdict
+  // "blocked"): {status, host}, else null. The settings show it (blockedGatewayAuthentication) instead of a refused key.
+  var convertigoGatewayBlocked = null;
 
-  // timeouts: {connect, socket} in ms (a presence read's shorter ones), else the settings read's
-  function fetchConvertigoGatewayModelIds(options, apiKey, timeouts) {
+  // Who refused a request to the Convertigo gateway: "rejected" (the key), "blocked" (the network in front of the
+  // gateway) or "" (not a refusal). The gateway is LiteLLM. It refuses a key with HTTP 401 and the JSON body
+  // {"error": {"message", "type", "param", "code"}}: llm.convertigo.com, 13/12, an invalid "sk-" key answers 401
+  // {"error":{"message":"Authentication Error, Invalid API key provided.","type":"token_not_found_in_db","param":"key",
+  // "code":"401"}} on /models and /chat/completions, another key 401 auth_error; and a model its key does not hold with
+  // 403 and the same shape (team_model_access_denied). A proxy that decrypts HTTPS or an application firewall in front of
+  // it answers 403 with its own page (HTML, empty, or another JSON), a proxy that asks for authentication 407: the key is
+  // not at fault then. Until 13/12 every 401 or 403 read as a refused key, and the user looked for a wrong key while a
+  // proxy blocked llm.convertigo.com.
+  function gatewayAccessVerdict(status, bodyText) {
+    status = Number(status) || 0;
+    if (status === 401) { return "rejected"; }
+    if (status === 403) { return liteLlmErrorBody(bodyText) ? "rejected" : "blocked"; }
+    if (status === 407) { return "blocked"; }
+    return "";
+  }
+
+  // A LiteLLM error body: a JSON object whose error is an object with a message or a type.
+  function liteLlmErrorBody(bodyText) {
+    try {
+      var parsed = JSON.parse(String(bodyText || ""));
+      var error = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed.error : null;
+      return !!error && typeof error === "object" && !Array.isArray(error)
+        && (typeof error.message === "string" || typeof error.type === "string");
+    } catch (_notLiteLlmJson) {
+      return false;
+    }
+  }
+
+  // What the body of a refusal looked like, for the engine log, never the body itself: json, html, empty or other.
+  function gatewayBodyKind(contentType, bodyText) {
+    var text = trim(bodyText);
+    if (!text.length) { return "empty"; }
+    if (text.charAt(0) === "<" || /html/i.test(String(contentType || ""))) { return "html"; }
+    try { JSON.parse(text); return "json"; } catch (_notJsonBody) {}
+    return "other";
+  }
+
+  // The media type of a response, without its parameters and only with the characters a media type has.
+  function gatewayContentTypeName(contentType) {
+    var name = trim(String(contentType || "").split(";")[0]).toLowerCase();
+    return /^[a-z0-9.+\/-]{1,80}$/.test(name) ? name : (name.length ? "unknown" : "none");
+  }
+
+  // The host of the gateway, the only part of its url a message names.
+  function convertigoGatewayHost(options) {
+    var match = /^https?:\/\/([^\/:?#@]+)/i.exec(convertigoGatewayUrl(options));
+    return match ? match[1].toLowerCase() : "llm.convertigo.com";
+  }
+
+  // The status a proxy refused the tunnel (CONNECT) to an https gateway with, else 0. The engine's HTTP client then
+  // throws TunnelRefusedException ("CONNECT refused by proxy: HTTP/1.1 403 Forbidden") and gives no response.
+  function gatewayTunnelRefusalStatus(error) {
+    try {
+      var cause = error && error.javaException ? error.javaException : error;
+      for (var depth = 0; cause && depth < 6; depth++) {
+        var className = "";
+        try { className = String(cause.getClass().getName()); } catch (_noJavaClass) {}
+        if (/TunnelRefusedException$/.test(className)) {
+          try {
+            var status = Number(cause.getResponse().getStatusLine().getStatusCode()) || 0;
+            if (status > 0) { return status; }
+          } catch (_noTunnelResponse) {}
+        }
+        var text = /CONNECT refused by proxy:\s*HTTP\/[0-9.]+\s+([0-9]{3})/.exec(String(cause && cause.getMessage ? cause.getMessage() : cause));
+        if (text) { return Number(text[1]); }
+        cause = cause && typeof cause.getCause === "function" ? cause.getCause() : null;
+      }
+    } catch (_ignoreTunnelStatus) {}
+    return 0;
+  }
+
+  // The panel's text for a gateway the network did not let through: the HTTP status and the gateway's host only,
+  // never a header, a body or the url.
+  function convertigoGatewayBlockedMessage(status, host) {
+    return Number(status) === 407
+      ? "The Convertigo gateway could not be reached through the network (HTTP 407: the proxy asks for authentication). Check the proxy settings of the Convertigo engine and that the proxy allows " + host + "."
+      : "The Convertigo gateway could not be reached through the network (HTTP " + status + " from a proxy or firewall). Check that the proxy allows " + host + ".";
+  }
+
+  // An answer of the gateway's /models, for the settings and the engine log: the key refused, the network in the way,
+  // or neither. tunnel: the proxy refused the CONNECT. A per-user key that the gateway refuses is not the key file's
+  // fault, and a per-user key mode keeps its own state: the log says which case it was, the settings do not change.
+  function noteConvertigoGatewayAccess(options, status, contentType, bodyText, tunnel) {
+    var verdict = tunnel === true ? "blocked" : gatewayAccessVerdict(status, bodyText);
+    var perUser = userGatewayKeysOn(options);
+    var host = convertigoGatewayHost(options);
+    convertigoGatewayKeyRejected = verdict === "rejected" && !perUser;
+    convertigoGatewayBlocked = verdict === "blocked" && !perUser ? { status: Number(status) || 0, host: host } : null;
+    var seen = tunnel === true ? "the proxy refused the tunnel" : gatewayContentTypeName(contentType) + ", " + gatewayBodyKind(contentType, bodyText) + " body";
+    try {
+      if (verdict === "rejected") {
+        log.warn("The Convertigo gateway rejected the " + (perUser ? "user's" : "agent") + " key (HTTP " + status + ", " + seen + ")." +
+          (perUser ? "" : " Check " + convertigoGatewayKeySourceName(options)));
+      } else if (verdict === "blocked") {
+        log.warn("The Convertigo gateway " + host + " was not reached: HTTP " + status + " came from the network (" + seen +
+          "), not from the gateway. A proxy or firewall blocks it; the agent key was not checked.");
+      }
+    } catch (_ignoreGatewayAccessLog) {}
+    return verdict;
+  }
+
+  // One GET of the gateway's /models: {status, contentType, body} when it answered, {tunnelStatus} when a proxy refused
+  // the tunnel, {error} when it could not be read.
+  function readConvertigoGatewayModels(options, apiKey, timeouts) {
     var response = null, stream = null;
     try {
       var url = convertigoGatewayUrl(options) + "/models";
@@ -467,25 +573,46 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       configureHttpRequestProxy(get, requestConfig, url);
       get.setConfig(requestConfig.build());
       response = Engine.theApp.httpClient4.execute(get);
-      var gatewayStatus = response.getStatusLine().getStatusCode();
-      // a per-user key that the gateway refuses is not the key file's fault: no file diagnostics then
-      convertigoGatewayKeyRejected = (gatewayStatus === 401 || gatewayStatus === 403) && !userGatewayKeysOn(options);
-      if (convertigoGatewayKeyRejected) {
-        try { log.warn("The Convertigo gateway rejected the agent key (HTTP " + gatewayStatus + "). Check " + convertigoGatewayKeySourceName(options)); } catch (_ignoreRejectedKeyLog) {}
-      }
-      if (gatewayStatus !== 200) { return []; }
-      stream = response.getEntity().getContent();
-      var body = String(new java.lang.String(stream.readAllBytes(), "UTF-8"));
-      var data = JSON.parse(body).data || [];
+      var status = Number(response.getStatusLine().getStatusCode());
+      var entity = response.getEntity();
+      var contentType = "";
+      try {
+        var header = entity === null || typeof entity.getContentType !== "function" ? null : entity.getContentType();
+        contentType = header === null || typeof header === "undefined" ? "" : String(header.getValue());
+      } catch (_ignoreGatewayContentType) {}
+      stream = entity === null ? null : entity.getContent();
+      var body = stream === null ? "" : String(new java.lang.String(stream.readAllBytes(), "UTF-8"));
+      return { status: status, contentType: contentType, body: body };
+    } catch (gatewayError) {
+      var tunnelStatus = gatewayTunnelRefusalStatus(gatewayError);
+      return tunnelStatus > 0 ? { tunnelStatus: tunnelStatus } : { error: gatewayError };
+    } finally {
+      try { if (stream !== null) stream.close(); } catch (_ignoreGatewayStreamClose) {}
+      try { if (response !== null) response.close(); } catch (_ignoreGatewayResponseClose) {}
+    }
+  }
+
+  // timeouts: {connect, socket} in ms (a presence read's shorter ones), else the settings read's
+  function fetchConvertigoGatewayModelIds(options, apiKey, timeouts) {
+    var answer = readConvertigoGatewayModels(options, apiKey, timeouts);
+    if (answer.tunnelStatus) {
+      noteConvertigoGatewayAccess(options, answer.tunnelStatus, "", "", true);
+      return [];
+    }
+    if (answer.error) {
+      try { log.warn("Unable to list the Convertigo gateway models: " + String(answer.error)); } catch (_ignoreGatewayModelsLog) {}
+      return [];
+    }
+    noteConvertigoGatewayAccess(options, answer.status, answer.contentType, answer.body, false);
+    if (answer.status !== 200) { return []; }
+    try {
+      var data = JSON.parse(answer.body).data || [];
       var ids = [];
       for (var i = 0; i < data.length; i++) { ids.push(data[i] && data[i].id); }
       return normalizeGatewayModelIds(ids);
     } catch (_ignoreGatewayModels) {
-      try { log.warn("Unable to list the Convertigo gateway models: " + String(_ignoreGatewayModels)); } catch (_ignoreGatewayModelsLog) {}
+      try { log.warn("Unable to list the Convertigo gateway models: " + String(_ignoreGatewayModels)); } catch (_ignoreGatewayModelsBodyLog) {}
       return [];
-    } finally {
-      try { if (stream !== null) stream.close(); } catch (_ignoreGatewayStreamClose) {}
-      try { if (response !== null) response.close(); } catch (_ignoreGatewayResponseClose) {}
     }
   }
 
@@ -2790,6 +2917,47 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return null;
   }
 
+  // Vibe takes any 401 or 403 of its provider for a refused credential (3.1 _REJECTION_REASONS, 3.2
+  // _REFUSED_CREDENTIAL_STATUSES), so a proxy's or a firewall's 403 in front of the gateway read as a refused key too.
+  // A gateway turn refused that way asks the gateway's /models once with the turn's key (the presence timeouts):
+  // {status, host} when the network answered instead of the gateway (gatewayAccessVerdict), else null, and the engine log
+  // says which case it was. Asked at most once a minute per conversation: Vibe refuses every later prompt of the process
+  // the same way. A server key's answer also updates the state the settings show.
+  var GATEWAY_TURN_ACCESS_CHECK_MS = 60000;
+
+  function gatewayTurnAccessBlocked(entry, deps) {
+    deps = deps || {};
+    var at = Number(entry.gatewayAccessCheckedAt) || 0;
+    if (at > 0 && now() - at < GATEWAY_TURN_ACCESS_CHECK_MS) {
+      return entry.gatewayAccessBlocked || null;
+    }
+    entry.gatewayAccessCheckedAt = now();
+    entry.gatewayAccessBlocked = null;
+    try {
+      var options = { workspaceRoot: entry.workspaceRoot };
+      var perUser = entry.userGatewayKeys === true;
+      // per-user keys: the key behind the entry's handle, else the one it holds in memory, never the server's
+      var key = deps.key !== undefined ? deps.key : (perUser
+        ? (userGatewayCredential(entryGatewayKeyOptions(entry, {})).key || entryHeldGatewayKey(entry))
+        : convertigoGatewayApiKey(options, entry.vibeHome));
+      if (!trim(key).length) {
+        return null;
+      }
+      var answer = (deps.read || readConvertigoGatewayModels)(options, key, GATEWAY_MODELS_PRESENCE_TIMEOUTS);
+      if (!answer || answer.error) {
+        return null;
+      }
+      var tunnel = Number(answer.tunnelStatus) > 0;
+      var status = tunnel ? Number(answer.tunnelStatus) : Number(answer.status);
+      var verdict = noteConvertigoGatewayAccess(perUser ? entryGatewayKeyOptions(entry, {}) : options, status,
+        answer.contentType, answer.body, tunnel);
+      if (verdict === "blocked") {
+        entry.gatewayAccessBlocked = { status: status, host: convertigoGatewayHost(options) };
+      }
+    } catch (_ignoreTurnAccessCheck) {}
+    return entry.gatewayAccessBlocked;
+  }
+
   function noteVibeAuthRefusal(entry, type, data) {
     if (VIBE_AUTH_EVENT_TYPES[type] !== true || !entry || normalizeProvider(entry.provider) !== "vibe"
         || !data || typeof data !== "object" || data.authRefusal) {
@@ -2803,6 +2971,14 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     var message = refusal.code === "authentication_unavailable" ? VIBE_AUTH_MESSAGES.unavailable
       : (trim(entry.vibeProfile) === "convertigo" ? VIBE_AUTH_MESSAGES.gateway : VIBE_AUTH_MESSAGES.mistral);
+    // the network in front of the gateway, not the key: say so (gatewayTurnAccessBlocked)
+    if (refusal.code === "authentication_required" && trim(entry.vibeProfile) === "convertigo") {
+      var blocked = gatewayTurnAccessBlocked(entry);
+      if (blocked !== null) {
+        refusal = { code: "gateway_blocked", retryable: true, httpStatus: blocked.status };
+        message = "gateway_blocked: " + convertigoGatewayBlockedMessage(blocked.status, blocked.host) + " Then start a new conversation.";
+      }
+    }
     var shallow = function (value) {
       var copied = {};
       for (var key in value) {
@@ -9286,6 +9462,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return info;
   }
 
+  // The gateway's /models answered through the network, not from the gateway (convertigoGatewayBlocked): a proxy or a
+  // firewall in front of it. The key was not checked: the panel says what to check instead of a refused key. The status
+  // and the gateway's host only, never a header, a body or the url.
+  function blockedGatewayAuthentication(options) {
+    var blocked = convertigoGatewayBlocked || { status: 403, host: convertigoGatewayHost(options) };
+    var info = authenticationInfo(false, "", "convertigo_network", "blocked");
+    info.httpStatus = blocked.status;
+    info.gatewayHost = blocked.host;
+    info.message = convertigoGatewayBlockedMessage(blocked.status, blocked.host);
+    return info;
+  }
+
   function inspectVibeAuthentication(vibeHome, profile, options) {
     if (profile === "convertigo" && options && userGatewayKeysOn(options)) {
       // per-user keys: the Assistant brings the user's key at each start; a settings read without one is managed
@@ -13880,7 +14068,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       runtime: runtime,
       authentication: gatewayProfile && convertigoGatewayKeyRejected
         ? rejectedGatewayKeyAuthentication(options)
-        : inspectVibeAuthentication(setup.vibeHome, resolveVibeProfile(options), options),
+        : (gatewayProfile && convertigoGatewayBlocked !== null ? blockedGatewayAuthentication(options)
+          : inspectVibeAuthentication(setup.vibeHome, resolveVibeProfile(options), options)),
       setup: compactVibeSetup(setup),
       skills: skills,
       source: {
