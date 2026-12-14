@@ -137,7 +137,174 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   };
   var VIBE_DEFAULT_PRICES = VIBE_MODEL_PRICES["mistral/zai-glm-5-3"];
 
+  // Settings per model of the gateway, for a gateway whose models the tables above do not know (a customer's own
+  // OpenAI-compatible endpoint, vLLM or TGI, set with agentbridge.gateway.url). The global symbol
+  // agentbridge.gateway.models is a JSON object: model id as GET /models lists it, or its alias -> {contextWindow,
+  // compactAt, maxOutputTokens, images, reasoning, inputPrice, cachedInputPrice, outputPrice}, each optional. A setting
+  // wins over the tables; the tables stay the default of the Convertigo gateway's models. A value that is not a JSON
+  // object is ignored whole, a field of the wrong type or out of range alone; each case logs one warning (once per
+  // distinct value of the symbol). Contract shared with lib_ConvertigoMCP (js/gateway_models.js).
+  var GATEWAY_MODEL_SETTINGS_SYMBOL = "agentbridge.gateway.models";
+  var GATEWAY_MODEL_SETTING_FIELDS = {
+    contextWindow: { kind: "integer", min: 8192, max: 10000000 },
+    compactAt: { kind: "integer", min: 4096, max: 10000000 },
+    maxOutputTokens: { kind: "integer", min: 256, max: 10000000 },
+    images: { kind: "boolean" },
+    reasoning: { kind: "boolean" },
+    inputPrice: { kind: "price" },
+    cachedInputPrice: { kind: "price" },
+    outputPrice: { kind: "price" }
+  };
+  // The compaction threshold of a model whose window is set without compactAt: 85 % of the window, and at least
+  // maxOutputTokens + 8,192 tokens below it when the cap is set, never under half the window. Vibe checks the threshold
+  // between two requests: the next request still carries one more tool result (Vibe cuts them near 16k characters) and
+  // the answer, and the compaction request itself sends the whole conversation and gets the summary back. 15 % of a
+  // 128k window is 19,660 tokens.
+  var GATEWAY_COMPACT_SHARE = 0.85;
+  var GATEWAY_COMPACT_OUTPUT_MARGIN = 8192;
+  var gatewayModelSettingsMemo = { text: null, settings: {} };
+  var GATEWAY_MODEL_SETTINGS_WARNED_KEY = "lib_ConvertigoAgentBridge.gatewayModelSettingsWarned";
+
+  // A warning about the server's configuration (a symbol, a model id, a field and its range: no user data), written even
+  // in a request of Tigo kept out of the logs (agentbridge.mcp.nolog, the MDC key nolog): the administrator who set the
+  // symbol must see why it was ignored.
+  function logConfigurationWarning(message) {
+    var mdc = null, previous = null;
+    try {
+      mdc = Packages.org.apache.log4j.MDC;
+      previous = mdc.get("nolog");
+      if (previous != null) { mdc.remove("nolog"); }
+    } catch (_ignoreNoMdc) { mdc = null; }
+    try { log.warn(message); } catch (_ignoreConfigurationLog) {}
+    try { if (mdc !== null && previous != null) { mdc.put("nolog", previous); } } catch (_ignoreMdcRestore) {}
+  }
+
+  function gatewayModelSettingsWarn(message) {
+    logConfigurationWarning("Global symbol " + GATEWAY_MODEL_SETTINGS_SYMBOL + ": " + message);
+  }
+
+  // The settings of a symbol value (a JSON text): {model: {field: value}}, each field checked. warn(message) gets one
+  // line per refused part.
+  function parseGatewayModelSettings(text, warn) {
+    warn = warn || function () {};
+    var raw = trim(text);
+    var settings = {};
+    if (!raw.length) { return settings; }
+    var parsed = null;
+    try { parsed = JSON.parse(raw); } catch (parseError) {
+      warn("ignored, not JSON (" + String(parseError && parseError.message ? parseError.message : parseError).substring(0, 120) + ").");
+      return settings;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      warn("ignored, it must be a JSON object: model id -> settings.");
+      return settings;
+    }
+    for (var model in parsed) {
+      if (!Object.prototype.hasOwnProperty.call(parsed, model)) { continue; }
+      var name = trim(model);
+      var value = parsed[model];
+      if (!name.length || !/^[A-Za-z0-9._\/:-]+$/.test(name)) {
+        warn("model \"" + name.substring(0, 80) + "\" ignored: not a model id.");
+        continue;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        warn("model " + name + " ignored: its settings must be a JSON object.");
+        continue;
+      }
+      var kept = {};
+      for (var field in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, field)) { continue; }
+        var rule = Object.prototype.hasOwnProperty.call(GATEWAY_MODEL_SETTING_FIELDS, field) ? GATEWAY_MODEL_SETTING_FIELDS[field] : null;
+        var v = value[field];
+        if (rule === null) {
+          warn("model " + name + ": unknown field " + String(field).substring(0, 40) + " ignored (known: " + Object.keys(GATEWAY_MODEL_SETTING_FIELDS).join(", ") + ").");
+        } else if (rule.kind === "boolean") {
+          if (typeof v === "boolean") { kept[field] = v; } else { warn("model " + name + ": " + field + " ignored, it must be true or false."); }
+        } else if (rule.kind === "integer") {
+          if (typeof v === "number" && isFinite(v) && Math.floor(v) === v && v >= rule.min && v <= rule.max) { kept[field] = v; }
+          else { warn("model " + name + ": " + field + " ignored, it must be a whole number of tokens from " + rule.min + " to " + rule.max + "."); }
+        } else if (typeof v === "number" && isFinite(v) && v >= 0 && v < 100000) {
+          kept[field] = v;
+        } else {
+          warn("model " + name + ": " + field + " ignored, it must be a number of US dollars per million tokens, 0 or more.");
+        }
+      }
+      if (kept.contextWindow) {
+        if (kept.compactAt && kept.compactAt >= kept.contextWindow) {
+          warn("model " + name + ": compactAt ignored, it must be below contextWindow (" + kept.contextWindow + ").");
+          delete kept.compactAt;
+        }
+        if (kept.maxOutputTokens && kept.maxOutputTokens >= kept.contextWindow) {
+          warn("model " + name + ": maxOutputTokens ignored, it must be below contextWindow (" + kept.contextWindow + ").");
+          delete kept.maxOutputTokens;
+        }
+      }
+      settings[name] = kept;
+    }
+    return settings;
+  }
+
+  // The settings of the symbol, read at each use (an administrator's change applies to the agents started next); the
+  // parse and its warnings once per distinct value.
+  function gatewayModelSettings() {
+    var text = "";
+    try { text = trim(Engine.theApp.databaseObjectsManager.symbolsGetValue(GATEWAY_MODEL_SETTINGS_SYMBOL)); } catch (_ignoreNoSettingsSymbol) {}
+    if (gatewayModelSettingsMemo.text !== text) {
+      var lines = [];
+      gatewayModelSettingsMemo = { text: text, settings: parseGatewayModelSettings(text, function (line) { lines.push(line); }) };
+      // each request loads the Bridge in a scope of its own: the server store keeps the value already reported
+      var store = null, reported = null;
+      try { store = getServerStore(); reported = store ? store.get(GATEWAY_MODEL_SETTINGS_WARNED_KEY) : null; } catch (_ignoreWarnedStore) { store = null; }
+      if (lines.length && (reported == null || String(reported) !== text)) {
+        for (var w = 0; w < lines.length; w++) { gatewayModelSettingsWarn(lines[w]); }
+        try { if (store) { store.set(GATEWAY_MODEL_SETTINGS_WARNED_KEY, text); } } catch (_ignoreWarnedWrite) {}
+      }
+    }
+    return gatewayModelSettingsMemo.settings;
+  }
+
+  // The settings of a model (a gateway id or its alias), or null: its exact id first, then any key with the same alias.
+  function gatewayModelSetting(model) {
+    var key = trim(model);
+    if (!key.length) { return null; }
+    var settings = gatewayModelSettings();
+    if (Object.prototype.hasOwnProperty.call(settings, key)) { return settings[key]; }
+    var alias = gatewayModelAlias(key);
+    for (var name in settings) {
+      if (Object.prototype.hasOwnProperty.call(settings, name) && gatewayModelAlias(name) === alias) { return settings[name]; }
+    }
+    return null;
+  }
+
+  function gatewayModelSettingValue(model, field) {
+    var setting = gatewayModelSetting(model);
+    return setting !== null && Object.prototype.hasOwnProperty.call(setting, field) ? setting[field] : undefined;
+  }
+
+  // The compaction threshold derived from a window (GATEWAY_COMPACT_SHARE above).
+  function derivedCompactThreshold(contextWindow, maxOutputTokens) {
+    var threshold = Math.floor(contextWindow * GATEWAY_COMPACT_SHARE);
+    if (maxOutputTokens > 0) {
+      threshold = Math.min(threshold, contextWindow - maxOutputTokens - GATEWAY_COMPACT_OUTPUT_MARGIN);
+    }
+    return Math.max(threshold, Math.floor(contextWindow / 2));
+  }
+
   function vibeModelPricesFor(model) {
+    var setting = gatewayModelSetting(model);
+    if (setting !== null && (setting.inputPrice !== undefined || setting.outputPrice !== undefined || setting.cachedInputPrice !== undefined)) {
+      var base = vibeTableModelPricesFor(model);
+      return {
+        inputPrice: setting.inputPrice !== undefined ? String(setting.inputPrice) : base.inputPrice,
+        cachedInputPrice: setting.cachedInputPrice !== undefined ? String(setting.cachedInputPrice)
+          : (setting.inputPrice !== undefined ? String(setting.inputPrice) : base.cachedInputPrice),
+        outputPrice: setting.outputPrice !== undefined ? String(setting.outputPrice) : base.outputPrice
+      };
+    }
+    return vibeTableModelPricesFor(model);
+  }
+
+  function vibeTableModelPricesFor(model) {
     var key = trim(model);
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_PRICES, key)) {
       return VIBE_MODEL_PRICES[key];
@@ -739,12 +906,25 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
   }
 
-  function probeGatewayModelEffort(options, apiKey, name, effort) {
+  // state (one per model and probe run) keeps the answer to the same request without reasoning_effort.
+  function probeGatewayModelEffort(options, apiKey, name, effort, state) {
     var answer = postGatewayChatCompletion(options, apiKey,
       { model: name, messages: [{ role: "user", content: "ok" }], max_tokens: 1, stream: false, reasoning_effort: effort }, 20000);
     if (answer === null) { return "unknown"; }
     if (answer.status === 200) { return "yes"; }
     if ((answer.status === 400 || answer.status === 422) && /reasoning_effort|thinking_level/i.test(answer.text)) { return "no"; }
+    // A server that refuses the parameter without naming it (another OpenAI-compatible server than LiteLLM: a strict
+    // schema, a proxy in front of vLLM): the same request without reasoning_effort decides. Taken, the level is refused;
+    // the model then runs at its own default instead of the turn failing on a level it cannot take. Sent once per model.
+    if (answer.status === 400 || answer.status === 422) {
+      state = state || {};
+      if (state.plain === undefined) {
+        var plain = postGatewayChatCompletion(options, apiKey,
+          { model: name, messages: [{ role: "user", content: "ok" }], max_tokens: 1, stream: false }, 20000);
+        state.plain = plain === null ? 0 : plain.status;
+      }
+      if (state.plain === 200) { return "no"; }
+    }
     // the provider behind the gateway does not give this model to the gateway's key (convertigoGatewayModelNames)
     if (gatewayModelRefusal(answer.text)) { return "refused"; }
     // a used-up budget refuses every probe the same way: no further one (convertigoGatewayModelNames)
@@ -762,8 +942,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function probeGatewayModelEfforts(options, apiKey, name) {
     var supported = [];
+    var state = {};
     for (var i = 0; i < GATEWAY_REASONING_EFFORTS.length; i++) {
-      var answer = probeGatewayModelEffort(options, apiKey, name, GATEWAY_REASONING_EFFORTS[i]);
+      var answer = probeGatewayModelEffort(options, apiKey, name, GATEWAY_REASONING_EFFORTS[i], state);
       if (answer === "budget" && options) { options.gatewayBudgetRefused = true; }
       if (answer === "refused") { return GATEWAY_MODEL_REFUSED; }
       if (answer === "unknown" || answer === "budget") { return null; }
@@ -782,8 +963,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return levels;
   }
 
-  // null: not probed yet; []: the model takes no reasoning_effort at all.
+  // null: not probed yet; []: the model takes no reasoning_effort at all, which a reasoning: false setting says too
+  // (agentbridge.gateway.models).
   function convertigoGatewayModelEfforts(options, name) {
+    if (gatewayModelSettingValue(name, "reasoning") === false) { return []; }
     var explicit = options && options.gatewayModelEfforts;
     if (explicit && typeof explicit === "object" && Object.prototype.hasOwnProperty.call(explicit, name)) {
       return normalizeGatewayEfforts(explicit[name]);
@@ -1853,8 +2036,93 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // user's decision of 2026-12-08, without any image sent through the gateway yet: the first Tigo turn with an image
   // after the release that carries it is installed is the check.
   // Match the full gateway id as well as the alias used by the ACP session.
+  // The images setting of agentbridge.gateway.models wins, for any model.
   function gatewayModelSupportsImages(name) {
+    var configured = gatewayModelSettingValue(name, "images");
+    if (configured !== undefined) {
+      return configured === true;
+    }
     return /^(?:mistral-large-4|deepseek-v4-1-flash)(?:[-.]|$)/i.test(gatewayModelAlias(name));
+  }
+
+  // The model of a side function (Flash, the verifier, image descriptions) -------------------------------------------
+  //
+  // Global symbols agentbridge.gateway.flash_model, .verifier_model and .vision_model: a model the gateway lists, or off.
+  // Empty: the built-in choice. The Convertigo MCP resolves Flash, the verifier and its own image descriptions
+  // (js/gateway_models.js, same rule); the Bridge resolves the descriptions it asks for a model that cannot see
+  // (describeImagesForBlindModel). The rule, first hit wins: off; the symbol's model when listed; the built-in models
+  // when listed; the default model (agentbridge.gateway.default_model) when listed and, for a function that sends
+  // images, when it reads them; else the function is off on this gateway. Without a list of the gateway (none read yet),
+  // a built-in name is kept on the Convertigo gateway only: never one of its names to another gateway that may not have
+  // it; a name an administrator wrote in a symbol is kept.
+  var GATEWAY_SIDE_MODEL_SYMBOLS = {
+    flash: "agentbridge.gateway.flash_model",
+    verifier: "agentbridge.gateway.verifier_model",
+    vision: "agentbridge.gateway.vision_model"
+  };
+  var GATEWAY_SIDE_MODEL_LABELS = { flash: "Flash", verifier: "The verifier", vision: "Image description" };
+  var GATEWAY_SIDE_MODEL_IMAGES = { flash: false, verifier: true, vision: true };
+  var GATEWAY_SIDE_MODEL_OFF = /^(?:off|none|disabled)$/i;
+
+  function convertigoGatewayIsDefault(options) {
+    return convertigoGatewayUrl(options) === CONVERTIGO_LLM_GATEWAY_URL;
+  }
+
+  function configuredSideModel(role) {
+    try { return trim(Engine.theApp.databaseObjectsManager.symbolsGetValue(GATEWAY_SIDE_MODEL_SYMBOLS[role])); } catch (_ignoreNoSideSymbol) {}
+    return "";
+  }
+
+  // The listed id of `wanted` (an id or an alias) in `listed`, "" when not listed; listed null: `wanted` itself when
+  // `trusted`, else "".
+  function listedGatewayName(listed, wanted, trusted) {
+    wanted = trim(wanted);
+    if (!wanted.length) { return ""; }
+    if (listed === null) { return trusted ? wanted : ""; }
+    for (var i = 0; i < listed.length; i++) {
+      if (listed[i] === wanted || gatewayModelAlias(listed[i]) === gatewayModelAlias(wanted)) { return listed[i]; }
+    }
+    return "";
+  }
+
+  // {model, source: "symbol"|"builtin"|"default"} or {off: true, code: "side_model_off"|"side_model_unavailable",
+  // message}. deps (tests): symbol, defaultModel, listed (null: unknown), ours.
+  function gatewaySideModel(role, options, builtIns, deps) {
+    deps = deps || {};
+    var label = GATEWAY_SIDE_MODEL_LABELS[role] || role;
+    var symbolName = GATEWAY_SIDE_MODEL_SYMBOLS[role];
+    var needsImages = GATEWAY_SIDE_MODEL_IMAGES[role] === true;
+    var symbol = deps.symbol !== undefined ? trim(deps.symbol) : configuredSideModel(role);
+    if (GATEWAY_SIDE_MODEL_OFF.test(symbol)) {
+      return { off: true, code: "side_model_off", message: label + " is turned off on this server (global symbol " + symbolName + " = off)." };
+    }
+    var listed = deps.listed;
+    if (listed === undefined) {
+      var cached = readConvertigoGatewayModelsCache(options || {});
+      listed = cached !== null ? offeredGatewayModels(cached) : null;
+    }
+    var ours = deps.ours !== undefined ? deps.ours === true : convertigoGatewayIsDefault(options);
+    if (symbol.length) {
+      var chosen = listedGatewayName(listed, symbol, true);
+      if (chosen.length) { return { model: chosen, source: "symbol" }; }
+      logConfigurationWarning("Global symbol " + symbolName + ": the gateway does not list the model " + symbol.substring(0, 120) + "; the built-in choice applies.");
+    }
+    for (var i = 0; builtIns && i < builtIns.length; i++) {
+      var builtIn = listedGatewayName(listed, builtIns[i], ours);
+      if (builtIn.length) { return { model: builtIn, source: "builtin" }; }
+    }
+    var defaultModel = deps.defaultModel !== undefined ? trim(deps.defaultModel) : configuredGatewayDefaultModel();
+    var fallback = listedGatewayName(listed, defaultModel, true);
+    if (fallback.length && (!needsImages || gatewayModelSupportsImages(fallback))) {
+      return { model: fallback, source: "default" };
+    }
+    return {
+      off: true,
+      code: "side_model_unavailable",
+      message: label + " has no model on this gateway: it lists none of the models it uses (" + (builtIns || []).map(gatewayModelAlias).join(", ") + ")"
+        + (needsImages && fallback.length ? ", and the default model " + gatewayModelAlias(fallback) + " does not read images" : "")
+        + ". Set the global symbol " + symbolName + " to a model the gateway lists" + (needsImages ? ", one that reads images" : "") + ", or to off."
+    };
   }
 
   // The vision model of a Tigo conversation, for the Convertigo MCP of the same engine -------------------------------
@@ -1968,6 +2236,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
           var knownEffortsAt = cached !== null && cached.effortsAt && typeof cached.effortsAt === "object" ? cached.effortsAt : {};
           var efforts = {};
           var effortsAt = {};
+          var otherGateway = !convertigoGatewayIsDefault(options);
           for (var effortIndex = 0; effortIndex < fetched.length; effortIndex++) {
             var modelName = fetched[effortIndex];
             if (gatewayClaudeModel(modelName)) {
@@ -1982,7 +2251,13 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
             // a model the provider refused is probed again until it takes it
             var refusedAt = cached !== null && cached.refused && Object.prototype.hasOwnProperty.call(cached.refused, modelName) ? Number(cached.refused[modelName]) || 1 : 0;
             if (refusedAt) { refused[modelName] = refusedAt; }
-            if (options.gatewayBudgetRefused !== true && (levels === null || !levels.length || recheck || refusedAt)) {
+            // reasoning: false in agentbridge.gateway.models: no level, and no probe
+            var reasoningOff = gatewayModelSettingValue(modelName, "reasoning") === false;
+            if (reasoningOff) { levels = []; }
+            // an empty list is probed again at each full read on the Convertigo gateway; on another one (a server that
+            // refuses reasoning_effort) it holds as long as a list of levels does
+            var emptyHolds = levels !== null && !levels.length && otherGateway && probedAt > 0 && now() - probedAt < GATEWAY_EFFORTS_REPROBE_MS;
+            if (!reasoningOff && options.gatewayBudgetRefused !== true && (levels === null || (!levels.length && !emptyHolds) || recheck || refusedAt)) {
               var probedLevels = probeGatewayModelEfforts(options, apiKey, modelName);
               // A timeout, quota or access error is not evidence that reasoning is unsupported.
               if (probedLevels === GATEWAY_MODEL_REFUSED) {
@@ -2042,10 +2317,15 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return listedGatewayAlias(names, wanted) || convertigoGatewayPreferredAlias(names);
   }
 
+  // The window of a model: its agentbridge.gateway.models setting, else the table, else 0 (none declared).
   function vibeContextWindowFor(model) {
     var key = trim(model);
     if (!key.length) {
       return 0;
+    }
+    var configured = gatewayModelSettingValue(key, "contextWindow");
+    if (configured !== undefined) {
+      return configured;
     }
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_CONTEXT_WINDOWS, key)) {
       return VIBE_MODEL_CONTEXT_WINDOWS[key];
@@ -2058,26 +2338,49 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return 0;
   }
 
+  // The output cap of a model: its setting, else the table, else 0 (none declared). A setting at or above the window
+  // the table gives is left out (the setting's own window is checked when the symbol is read).
   function vibeMaxOutputTokensFor(model) {
     var key = trim(model);
     if (!key.length) {
       return 0;
     }
+    var configured = gatewayModelSettingValue(key, "maxOutputTokens");
+    if (configured !== undefined) {
+      var knownWindow = vibeContextWindowFor(key);
+      return !knownWindow || configured < knownWindow ? configured : 0;
+    }
+    var table = 0;
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, key)) {
-      return VIBE_MODEL_MAX_OUTPUT_TOKENS[key];
+      table = VIBE_MODEL_MAX_OUTPUT_TOKENS[key];
     }
     for (var name in VIBE_MODEL_MAX_OUTPUT_TOKENS) {
-      if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, name) && gatewayModelAlias(name) === key) {
-        return VIBE_MODEL_MAX_OUTPUT_TOKENS[name];
+      if (!table && Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, name) && gatewayModelAlias(name) === key) {
+        table = VIBE_MODEL_MAX_OUTPUT_TOKENS[name];
       }
     }
-    return 0;
+    // a window set smaller than the table's cap (Mistral Large 4 behind a gateway that gives it less) drops the cap
+    var setWindow = gatewayModelSettingValue(key, "contextWindow");
+    return setWindow !== undefined && table >= setWindow ? 0 : table;
   }
 
+  // The compaction threshold of a model: its compactAt setting; else, when a setting gives its window, the threshold
+  // derived from it (derivedCompactThreshold); else the table; else VIBE_AUTO_COMPACT_THRESHOLD, capped by the window
+  // when one is known.
   function vibeCompactThresholdFor(model) {
     var key = trim(model);
     if (!key.length) {
       return VIBE_AUTO_COMPACT_THRESHOLD;
+    }
+    var setting = gatewayModelSetting(key);
+    if (setting !== null) {
+      var knownWindow = vibeContextWindowFor(key);
+      if (setting.compactAt !== undefined && (!knownWindow || setting.compactAt < knownWindow)) {
+        return setting.compactAt;
+      }
+      if (setting.contextWindow !== undefined) {
+        return derivedCompactThreshold(setting.contextWindow, vibeMaxOutputTokensFor(key));
+      }
     }
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_COMPACT_THRESHOLDS, key)) {
       return VIBE_MODEL_COMPACT_THRESHOLDS[key];
@@ -2097,11 +2400,15 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     // llmGatewayThinking set by the caller applies to every model; otherwise a model's own default comes first.
     var explicitThinking = trim(options && (options.llmGatewayThinking || options.gatewayThinking)).length > 0;
     var specs = [], seenAlias = {};
+    // Another gateway than Convertigo's (agentbridge.gateway.url): a model whose levels are not probed yet gets none, so
+    // that a server which refuses reasoning_effort does not fail the turn; on the Convertigo gateway, the guess of before.
+    var otherGateway = !convertigoGatewayIsDefault(options);
     for (var i = 0; i < names.length; i++) {
       var alias = gatewayModelAlias(names[i]);
       if (seenAlias[alias]) { continue; }
       seenAlias[alias] = true;
       var modelEfforts = convertigoGatewayModelEfforts(options, names[i]);
+      if (modelEfforts === null && otherGateway) { modelEfforts = []; }
       specs.push({
         activeModel: active,
         name: names[i],
@@ -2116,7 +2423,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         builtIn: false,
         supportsImages: gatewayModelSupportsImages(names[i]),
         compactThreshold: vibeCompactThresholdFor(names[i]),
-        contextWindow: vibeContextWindowFor(names[i])
+        contextWindow: vibeContextWindowFor(names[i]),
+        maxOutputTokens: vibeMaxOutputTokensFor(names[i])
       });
     }
     return specs;
@@ -2125,7 +2433,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   function vibeGatewayModelsFingerprint(specs) {
     // Name and thinking level: a level that a model stopped accepting rewrites the config too.
     var names = [];
-    for (var i = 0; i < specs.length; i++) { names.push(specs[i].name + ":" + specs[i].thinking + ":" + (specs[i].compactThreshold || VIBE_AUTO_COMPACT_THRESHOLD) + ":" + (specs[i].contextWindow || 0) + ":" + [specs[i].inputPrice, specs[i].cachedInputPrice, specs[i].outputPrice].join("/")); }
+    // A model with agentbridge.gateway.models settings adds its output cap and images, so that changing them rewrites
+    // the homes; the others keep the fingerprint of before (no restart of every session at the upgrade).
+    for (var i = 0; i < specs.length; i++) {
+      names.push(specs[i].name + ":" + specs[i].thinking + ":" + (specs[i].compactThreshold || VIBE_AUTO_COMPACT_THRESHOLD) + ":" + (specs[i].contextWindow || 0) + ":" + [specs[i].inputPrice, specs[i].cachedInputPrice, specs[i].outputPrice].join("/")
+        + (gatewayModelSetting(specs[i].name) !== null ? ":" + (specs[i].maxOutputTokens || 0) + ":" + (specs[i].supportsImages === true ? "images" : "text") : ""));
+    }
     return names.sort().join(",");
   }
 

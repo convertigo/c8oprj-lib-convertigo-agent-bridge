@@ -1102,6 +1102,28 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   private sequence `SymbolsCatalog` (`js/symbols_catalog.js`: `{ library, version, symbols }`, never a value,
   labels and descriptions in en, fr, es, it, zh-CN). A new `agentbridge.` symbol read by the code goes into that
   catalog; the `assistant.` ones belong to lib_ConvertigoAssistant's. Run `node --test tests/symbols_catalog.test.js`.
+- Another OpenAI-compatible gateway (a customer's vLLM or TGI, `agentbridge.gateway.url`) serves models the tables
+  above do not know. The global symbol `agentbridge.gateway.models` is a JSON object, model id (or its alias) ->
+  `{contextWindow, compactAt, maxOutputTokens, images, reasoning, inputPrice, cachedInputPrice, outputPrice}`, each
+  optional (`parseGatewayModelSettings`, `gatewayModelSetting`). A setting wins over `VIBE_MODEL_CONTEXT_WINDOWS`,
+  `VIBE_MODEL_COMPACT_THRESHOLDS`, `VIBE_MODEL_MAX_OUTPUT_TOKENS`, `VIBE_MODEL_PRICES` and
+  `gatewayModelSupportsImages`; the tables stay the default of the Convertigo gateway's models. A window without
+  `compactAt` compacts at 85 % of the window, and at least `maxOutputTokens` + 8,192 below it, never under half of it
+  (`derivedCompactThreshold`). `reasoning: false` gives the model no level and no probe. An invalid value is ignored (the
+  whole symbol, or the field alone) with one warning per distinct value; a model without a setting keeps the behaviour
+  of before. Models with settings add their output cap and images to the models fingerprint (a change rewrites the
+  homes); the others keep theirs. On another gateway, a model whose efforts are not probed yet gets no level.
+- The effort probe asks the same request without `reasoning_effort` once per model when a 400 or 422 does not name
+  the parameter: taken, the levels are refused (a strict server that does not name the field); refused too, the result
+  stays unknown. On another gateway an empty list holds 24 h like any other (`effortsAt`); on the Convertigo gateway it
+  is still probed again at each full read.
+- Side functions (`gatewaySideModel`): `agentbridge.gateway.flash_model`, `.verifier_model` and `.vision_model` name a
+  model the gateway lists, or `off`. Rule: off; the symbol's model when listed (trusted before the list is read); the
+  built-in models when listed (without a list, only on the Convertigo gateway); the default model when listed and, for
+  the verifier and image descriptions, when it reads images; else off with a message naming the symbol. The MCP applies
+  it to Flash, the verifier and image-describe (`js/gateway_models.js`); the Bridge to the descriptions it asks for a No
+  Code model that cannot see (`describeImagesForBlindModel` passes the model; off, no call and the prompt says why).
+  Run `node --test tests/gateway_model_settings.test.js`.
 - A gateway model's default effort is its own (`VIBE_MODEL_DEFAULT_THINKING`),
   else the profile's (`CONVERTIGO_LLM_GATEWAY_THINKING`), clamped to what it
   accepts: never the level the catalog session sat on.

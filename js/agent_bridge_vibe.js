@@ -1391,7 +1391,9 @@
       if (!file.isFile()) {
         return null;
       }
-      var api = new Function("C8O", readTextFile(file) + "\nreturn C8O.imageDescribe;")({});
+      // include is shadowed: the file's include() calls (its MCP siblings) would resolve against this project, where
+      // they do not exist, and make the load fail; run() needs none of them
+      var api = new Function("C8O", "include", readTextFile(file) + "\nreturn C8O.imageDescribe;")({}, undefined);
       return api && typeof api.run === "function" && typeof api.javaHost === "function" ? api : null;
     } catch (_ignoreImageDescribe) {
       return null;
@@ -1419,10 +1421,32 @@
     if (api === null || !trim(key).length) {
       return report;
     }
+    // The vision model: agentbridge.gateway.vision_model, else image-describe's own model (Mistral Large 4) when the
+    // gateway has it, else the default model when it reads images (gatewaySideModel). None: no call, and the prompt says
+    // why the images were not described.
+    var vision = deps.vision !== undefined ? deps.vision : gatewaySideModel("vision", { workspaceRoot: entry.workspaceRoot },
+      [trim(api.DEFAULT_MODEL) || "mistral/mistral-large-4"]);
+    if (vision.off) {
+      for (var o = 0; o < blind.length; o++) {
+        report.failed.push({ path: blind[o].path, name: String(new File(blind[o].path).getName()), reason: vision.code });
+      }
+      report.off = vision;
+      report.text += "\n\nNote from the Agent Bridge: the attached image(s) could not be described for the active model, which does not read images. "
+        + vision.message + " Tell the user that the images were not read; continue with the text of the request.";
+      return report;
+    }
     var deadline = now() + NOCODE_IMAGE_DESCRIBE_BUDGET_MS;
     var base = api.javaHost();
     var host = {
       readKey: function () { return key; },
+      // image-describe asks these when it has them (lib_ConvertigoMCP js/tools_image_describe.js): the gateway it calls,
+      // for its messages, and whether a model may get a reasoning level (none with reasoning: false, nor for a model of
+      // another gateway that no setting describes)
+      gatewayUrl: function () { return convertigoGatewayUrl({}); },
+      reasoningAllowed: function (model) {
+        var reasoning = gatewayModelSettingValue(model, "reasoning");
+        return reasoning === false ? false : (reasoning === true || convertigoGatewayIsDefault({}));
+      },
       // the attached file itself, already checked by vibeImageBlocks
       readImageFile: function (pathText) {
         var file = new File(pathText);
@@ -1448,7 +1472,7 @@
         continue;
       }
       try {
-        var result = api.run({ path: blind[b].path, question: NOCODE_IMAGE_QUESTION, maxTokens: NOCODE_IMAGE_DESCRIBE_MAX_TOKENS }, host);
+        var result = api.run({ path: blind[b].path, question: NOCODE_IMAGE_QUESTION, maxTokens: NOCODE_IMAGE_DESCRIBE_MAX_TOKENS, model: vision.model }, host);
         var description = trim(result && result.description);
         if (!description.length) {
           throw new Error(trim(result && result.warning) || "no description");
@@ -1580,7 +1604,9 @@
       writeStartupTimings(describeTimer, entry.workspaceRoot, described.failed.length ? "partial" : "described");
       promptBlocks[0].text += described.text;
       images.skipped = images.skipped.filter(function (item) {
-        return !described.described.some(function (done) { return done.path === item.path; });
+        // no vision model on this gateway: described.text already says why, the note below would contradict it
+        return !described.described.some(function (done) { return done.path === item.path; })
+          && !(described.off && item.reason === "model_without_vision");
       });
     }
     if (images.skipped.length) {
