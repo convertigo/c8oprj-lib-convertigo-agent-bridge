@@ -1419,6 +1419,20 @@
     if (api === null || !trim(key).length) {
       return report;
     }
+    // The vision model: agentbridge.gateway.vision_model, else image-describe's own model (Mistral Large 4) when the
+    // gateway has it, else the default model when it reads images (gatewaySideModel). None: no call, and the prompt says
+    // why the images were not described.
+    var vision = deps.vision !== undefined ? deps.vision : gatewaySideModel("vision", { workspaceRoot: entry.workspaceRoot },
+      [trim(api.DEFAULT_MODEL) || "mistral/mistral-large-4"]);
+    if (vision.off) {
+      for (var o = 0; o < blind.length; o++) {
+        report.failed.push({ path: blind[o].path, name: String(new File(blind[o].path).getName()), reason: vision.code });
+      }
+      report.off = vision;
+      report.text += "\n\nNote from the Agent Bridge: the attached image(s) could not be described for the active model, which does not read images. "
+        + vision.message + " Tell the user that the images were not read; continue with the text of the request.";
+      return report;
+    }
     var deadline = now() + NOCODE_IMAGE_DESCRIBE_BUDGET_MS;
     var base = api.javaHost();
     var host = {
@@ -1448,7 +1462,7 @@
         continue;
       }
       try {
-        var result = api.run({ path: blind[b].path, question: NOCODE_IMAGE_QUESTION, maxTokens: NOCODE_IMAGE_DESCRIBE_MAX_TOKENS }, host);
+        var result = api.run({ path: blind[b].path, question: NOCODE_IMAGE_QUESTION, maxTokens: NOCODE_IMAGE_DESCRIBE_MAX_TOKENS, model: vision.model }, host);
         var description = trim(result && result.description);
         if (!description.length) {
           throw new Error(trim(result && result.warning) || "no description");
@@ -1580,7 +1594,9 @@
       writeStartupTimings(describeTimer, entry.workspaceRoot, described.failed.length ? "partial" : "described");
       promptBlocks[0].text += described.text;
       images.skipped = images.skipped.filter(function (item) {
-        return !described.described.some(function (done) { return done.path === item.path; });
+        // no vision model on this gateway: described.text already says why, the note below would contradict it
+        return !described.described.some(function (done) { return done.path === item.path; })
+          && !(described.off && item.reason === "model_without_vision");
       });
     }
     if (images.skipped.length) {
