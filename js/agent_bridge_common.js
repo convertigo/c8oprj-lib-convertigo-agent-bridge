@@ -163,9 +163,24 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var GATEWAY_COMPACT_SHARE = 0.85;
   var GATEWAY_COMPACT_OUTPUT_MARGIN = 8192;
   var gatewayModelSettingsMemo = { text: null, settings: {} };
+  var GATEWAY_MODEL_SETTINGS_WARNED_KEY = "lib_ConvertigoAgentBridge.gatewayModelSettingsWarned";
+
+  // A warning about the server's configuration (a symbol, a model id, a field and its range: no user data), written even
+  // in a request of Tigo kept out of the logs (agentbridge.mcp.nolog, the MDC key nolog): the administrator who set the
+  // symbol must see why it was ignored.
+  function logConfigurationWarning(message) {
+    var mdc = null, previous = null;
+    try {
+      mdc = Packages.org.apache.log4j.MDC;
+      previous = mdc.get("nolog");
+      if (previous != null) { mdc.remove("nolog"); }
+    } catch (_ignoreNoMdc) { mdc = null; }
+    try { log.warn(message); } catch (_ignoreConfigurationLog) {}
+    try { if (mdc !== null && previous != null) { mdc.put("nolog", previous); } } catch (_ignoreMdcRestore) {}
+  }
 
   function gatewayModelSettingsWarn(message) {
-    try { log.warn("Global symbol " + GATEWAY_MODEL_SETTINGS_SYMBOL + ": " + message); } catch (_ignoreSettingsLog) {}
+    logConfigurationWarning("Global symbol " + GATEWAY_MODEL_SETTINGS_SYMBOL + ": " + message);
   }
 
   // The settings of a symbol value (a JSON text): {model: {field: value}}, each field checked. warn(message) gets one
@@ -235,7 +250,15 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var text = "";
     try { text = trim(Engine.theApp.databaseObjectsManager.symbolsGetValue(GATEWAY_MODEL_SETTINGS_SYMBOL)); } catch (_ignoreNoSettingsSymbol) {}
     if (gatewayModelSettingsMemo.text !== text) {
-      gatewayModelSettingsMemo = { text: text, settings: parseGatewayModelSettings(text, gatewayModelSettingsWarn) };
+      var lines = [];
+      gatewayModelSettingsMemo = { text: text, settings: parseGatewayModelSettings(text, function (line) { lines.push(line); }) };
+      // each request loads the Bridge in a scope of its own: the server store keeps the value already reported
+      var store = null, reported = null;
+      try { store = getServerStore(); reported = store ? store.get(GATEWAY_MODEL_SETTINGS_WARNED_KEY) : null; } catch (_ignoreWarnedStore) { store = null; }
+      if (lines.length && (reported == null || String(reported) !== text)) {
+        for (var w = 0; w < lines.length; w++) { gatewayModelSettingsWarn(lines[w]); }
+        try { if (store) { store.set(GATEWAY_MODEL_SETTINGS_WARNED_KEY, text); } } catch (_ignoreWarnedWrite) {}
+      }
     }
     return gatewayModelSettingsMemo.settings;
   }
@@ -2082,7 +2105,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (symbol.length) {
       var chosen = listedGatewayName(listed, symbol, true);
       if (chosen.length) { return { model: chosen, source: "symbol" }; }
-      try { log.warn("Global symbol " + symbolName + ": the gateway does not list the model " + symbol.substring(0, 120) + "; the built-in choice applies."); } catch (_ignoreSideLog) {}
+      logConfigurationWarning("Global symbol " + symbolName + ": the gateway does not list the model " + symbol.substring(0, 120) + "; the built-in choice applies.");
     }
     for (var i = 0; builtIns && i < builtIns.length; i++) {
       var builtIn = listedGatewayName(listed, builtIns[i], ours);
