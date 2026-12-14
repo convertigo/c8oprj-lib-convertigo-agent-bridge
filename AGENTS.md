@@ -1115,7 +1115,8 @@ http://<host>/convertigo/api/mcp?jsonOnly=false&from_bridge=true&descriptorVersi
   homes); the others keep theirs. On another gateway, a model whose efforts are not probed yet gets no level.
 - The effort probe asks the same request without `reasoning_effort` once per model when a 400 or 422 does not name
   the parameter: taken, the levels are refused (a strict server that does not name the field); refused too, the result
-  stays unknown.
+  stays unknown. On another gateway an empty list holds 24 h like any other (`effortsAt`); on the Convertigo gateway it
+  is still probed again at each full read.
 - Side functions (`gatewaySideModel`): `agentbridge.gateway.flash_model`, `.verifier_model` and `.vision_model` name a
   model the gateway lists, or `off`. Rule: off; the symbol's model when listed (trusted before the list is read); the
   built-in models when listed (without a list, only on the Convertigo gateway); the default model when listed and, for

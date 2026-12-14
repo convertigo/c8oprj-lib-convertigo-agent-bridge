@@ -181,6 +181,30 @@ test("a model set with reasoning: false is never probed", () => {
   assert.deepEqual(cache.efforts, { [CLIENT]: [] });
 });
 
+test("another gateway: a model that takes no level is not probed again at each read, the Convertigo gateway's are", () => {
+  const run = (url) => {
+    let cache = null;
+    let clock = 1000;
+    const probed = [];
+    withSymbols(url ? { "agentbridge.gateway.url": url } : {}, () => {
+      for (let i = 0; i < 3; i++) {
+        convertigoGatewayModelNames({ refreshModelCatalog: "true", workspaceRoot: "/w" }, "");
+        clock += 60000;
+      }
+    }, {
+      now: () => clock,
+      convertigoGatewayApiKey: () => "synthetic-test-key",
+      fetchConvertigoGatewayModelIds: () => [CLIENT],
+      probeGatewayModelEfforts: (_o, _k, name) => { probed.push(name); return []; },
+      readConvertigoGatewayModelsCache: () => cache,
+      writeConvertigoGatewayModelsCache: (_o, record) => { cache = JSON.parse(JSON.stringify(record)); }
+    });
+    return probed.length;
+  };
+  assert.equal(run("http://127.0.0.1:18999/v1"), 1, "probed once, then held for a day");
+  assert.equal(run(""), 3, "the Convertigo gateway keeps retrying an empty list, as before");
+});
+
 test("a server that refuses reasoning_effort with a 400 that does not name it: the level is refused, the plain request asked once", () => {
   const sent = [];
   withSymbols({}, () => {

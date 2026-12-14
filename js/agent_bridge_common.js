@@ -2236,6 +2236,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
           var knownEffortsAt = cached !== null && cached.effortsAt && typeof cached.effortsAt === "object" ? cached.effortsAt : {};
           var efforts = {};
           var effortsAt = {};
+          var otherGateway = !convertigoGatewayIsDefault(options);
           for (var effortIndex = 0; effortIndex < fetched.length; effortIndex++) {
             var modelName = fetched[effortIndex];
             if (gatewayClaudeModel(modelName)) {
@@ -2253,7 +2254,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
             // reasoning: false in agentbridge.gateway.models: no level, and no probe
             var reasoningOff = gatewayModelSettingValue(modelName, "reasoning") === false;
             if (reasoningOff) { levels = []; }
-            if (!reasoningOff && options.gatewayBudgetRefused !== true && (levels === null || !levels.length || recheck || refusedAt)) {
+            // an empty list is probed again at each full read on the Convertigo gateway; on another one (a server that
+            // refuses reasoning_effort) it holds as long as a list of levels does
+            var emptyHolds = levels !== null && !levels.length && otherGateway && probedAt > 0 && now() - probedAt < GATEWAY_EFFORTS_REPROBE_MS;
+            if (!reasoningOff && options.gatewayBudgetRefused !== true && (levels === null || (!levels.length && !emptyHolds) || recheck || refusedAt)) {
               var probedLevels = probeGatewayModelEfforts(options, apiKey, modelName);
               // A timeout, quota or access error is not evidence that reasoning is unsupported.
               if (probedLevels === GATEWAY_MODEL_REFUSED) {
