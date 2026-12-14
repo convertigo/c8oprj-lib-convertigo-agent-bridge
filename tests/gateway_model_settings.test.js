@@ -293,3 +293,34 @@ test("the catalog describes the new symbols as the code reads them", () => {
     assert.match(s.description.en, /or off to turn/);
   }
 });
+
+test("image-describe loaded by the Bridge: its include() calls are shadowed, and the host says the gateway and the reasoning", () => {
+  const source = fs.readFileSync(path.join(root, "js/agent_bridge_vibe.js"), "utf8");
+  assert.match(source, /new Function\("C8O", "include", readTextFile\(file\) \+ "\\nreturn C8O\.imageDescribe;"\)\(\{\}, undefined\)/);
+  // a file that includes its siblings loads even where the global include() cannot find them
+  const text = 'if (typeof include === "function") { include("js/conversation_model.js"); }\nC8O.imageDescribe = { run() {}, javaHost() {} };';
+  const saved = global.include;
+  global.include = () => { throw new Error("js/conversation_model.js not found"); };
+  try {
+    assert.equal(typeof new Function("C8O", "include", text + "\nreturn C8O.imageDescribe;")({}, undefined).run, "function");
+  } finally { global.include = saved; }
+  let host = null;
+  const api = { DEFAULT_MODEL: LARGE, javaHost: () => ({ decodeBase64() {}, encodeBase64() {}, now: () => 0, post: () => ({}) }),
+    run(params, h) { host = h; return { description: "a form", model: params.model, usage: null }; } };
+  const entry = { noCode: true, workspaceRoot: "/w", vibeHome: "/w/h", sessionId: "s1", model: CLIENT };
+  const blind = [{ path: "/w/a.png", reason: "model_without_vision", model: CLIENT }];
+  const fakes = { File: function (p) { this.getName = () => path.basename(String(p)); }, now: () => 0 };
+  const symbols = Object.assign(models({ "client-vl-8b": { images: true, reasoning: false }, "client-vl-think": { images: true, reasoning: true } }),
+    { "agentbridge.gateway.url": "http://127.0.0.1:18999/v1" });
+  withSymbols(symbols, () => {
+    describeImagesForBlindModel(entry, blind, { api, key: "sk-x", record() {}, vision: { model: "client-vl-8b", source: "symbol" } });
+    assert.equal(host.gatewayUrl(), "http://127.0.0.1:18999/v1");
+    assert.equal(host.reasoningAllowed("client-vl-8b"), false, "reasoning: false");
+    assert.equal(host.reasoningAllowed("client-vl-think"), true, "reasoning: true");
+    assert.equal(host.reasoningAllowed("other-vl"), false, "a model of another gateway that no setting describes");
+  }, fakes);
+  withSymbols({}, () => {
+    describeImagesForBlindModel(entry, blind, { api, key: "sk-x", record() {}, vision: { model: LARGE, source: "builtin" } });
+    assert.equal(host.reasoningAllowed(LARGE), true, "the Convertigo gateway as before");
+  }, fakes);
+});

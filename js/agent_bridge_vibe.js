@@ -1391,7 +1391,9 @@
       if (!file.isFile()) {
         return null;
       }
-      var api = new Function("C8O", readTextFile(file) + "\nreturn C8O.imageDescribe;")({});
+      // include is shadowed: the file's include() calls (its MCP siblings) would resolve against this project, where
+      // they do not exist, and make the load fail; run() needs none of them
+      var api = new Function("C8O", "include", readTextFile(file) + "\nreturn C8O.imageDescribe;")({}, undefined);
       return api && typeof api.run === "function" && typeof api.javaHost === "function" ? api : null;
     } catch (_ignoreImageDescribe) {
       return null;
@@ -1437,6 +1439,14 @@
     var base = api.javaHost();
     var host = {
       readKey: function () { return key; },
+      // image-describe asks these when it has them (lib_ConvertigoMCP js/tools_image_describe.js): the gateway it calls,
+      // for its messages, and whether a model may get a reasoning level (none with reasoning: false, nor for a model of
+      // another gateway that no setting describes)
+      gatewayUrl: function () { return convertigoGatewayUrl({}); },
+      reasoningAllowed: function (model) {
+        var reasoning = gatewayModelSettingValue(model, "reasoning");
+        return reasoning === false ? false : (reasoning === true || convertigoGatewayIsDefault({}));
+      },
       // the attached file itself, already checked by vibeImageBlocks
       readImageFile: function (pathText) {
         var file = new File(pathText);
