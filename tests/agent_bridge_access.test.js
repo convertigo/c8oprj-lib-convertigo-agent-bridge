@@ -9,7 +9,8 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const OWN_CHECK = ['agent_quota', 'agent_session_metrics'];
 // Private sequences: called inside the engine only (C8Oforms' Server symbols page calls SymbolsCatalog), never over HTTP
-const PRIVATE = ['SymbolsCatalog'];
+// agent_gateway_credential: the server's gateway and key for server-side callers with no user (workflow AI steps); Private, never a user's key
+const PRIVATE = ['SymbolsCatalog', 'agent_gateway_credential'];
 
 class EngineException extends Error {}
 

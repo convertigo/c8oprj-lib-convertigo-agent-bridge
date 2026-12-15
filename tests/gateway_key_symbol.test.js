@@ -293,3 +293,22 @@ test("the key never reaches a log, a report or an answer", () => {
   assert.match(source, /report\.gatewayKey = syncConvertigoGatewayKey\(options, homeDir, report\)\.reason;/);
   assert.doesNotMatch(source, /log\.\w+\([^)]*(symbol\.key|symbolKey\.key|decision\.key\b(?!\.length))/, "no log line takes the key");
 });
+
+const plain = (value) => JSON.parse(JSON.stringify(value));
+test("a caller with no user (a workflow step) gets the server's gateway and key, never a user's key, and the key only when asked", () => {
+  const withSymbol = load({ symbols: { [SYMBOL]: SYMBOL_KEY } });
+  assert.deepEqual(plain(withSymbol.sandbox.C8O.agentBridge.gatewayCredential({})), { ok: true, url: "https://llm.convertigo.com/v1", source: "symbol", present: true });
+  assert.equal(withSymbol.sandbox.C8O.agentBridge.gatewayCredential({ withKey: true }).key, SYMBOL_KEY);
+  const fileOnly = load({ symbols: { "agentbridge.gateway.url": "http://127.0.0.1:38185/v1" } });
+  assert.deepEqual(plain(fileOnly.sandbox.C8O.agentBridge.gatewayCredential({ withKey: true })), { ok: true, url: "http://127.0.0.1:38185/v1", source: "file", present: true, key: FILE_KEY });
+  assert.deepEqual(plain(load({ fileKey: "" }).sandbox.C8O.agentBridge.gatewayCredential({ withKey: true })), { ok: true, url: "https://llm.convertigo.com/v1", source: "none", present: false, key: "" });
+  // per-user keys on the server: still the server's key, a step has no user
+  const perUser = load({ studio: false, userKeys: true, symbols: { [SYMBOL]: SYMBOL_KEY }, store: { [HANDLE]: bundle() } });
+  assert.equal(perUser.sandbox.C8O.agentBridge.gatewayCredential({ withKey: true }).key, SYMBOL_KEY);
+  // the models the gateway offers the key
+  withSymbol.sandbox.fetchConvertigoGatewayModelIds = (_options, key) => (key === SYMBOL_KEY ? ["mistral/mistral-large-4"] : []);
+  assert.deepEqual(plain(withSymbol.sandbox.C8O.agentBridge.gatewayCredential({ models: true }).models), ["mistral/mistral-large-4"]);
+  for (const logs of [withSymbol.logs, fileOnly.logs, perUser.logs]) {
+    for (const secret of SECRETS) { assert.doesNotMatch(logs.join("\n"), new RegExp(secret)); }
+  }
+});

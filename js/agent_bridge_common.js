@@ -19932,6 +19932,25 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return { ok: true, threadid: threadid, sessionId: sessionId, provider: provider, model: model, usage: usage, metrics: metrics, timestamp: now() };
   };
 
+  // The gateway of this server for a caller with no user (a workflow step, a scheduler job): its address (the symbol
+  // agentbridge.gateway.url, else the Convertigo gateway) and the server's key (the symbol agentbridge.gateway.apikey.secret,
+  // else the key file agents/convertigo/llm-api-key). Never a per-user key: such a caller has no user. withKey gives the
+  // key itself, for a server-side call only (Private sequence agent_gateway_credential); models lists the models the
+  // gateway offers that key. The key is never logged.
+  C8O.agentBridge.gatewayCredential = function(options) {
+    options = options || {};
+    var symbol = configuredGatewayApiKey();
+    var key = symbol.set ? symbol.key : readConvertigoGatewayKeyFile({});
+    var answer = { ok: true, url: convertigoGatewayUrl({}), source: key.length ? (symbol.set ? "symbol" : "file") : "none", present: key.length > 0 };
+    if (options.models === true && key.length) {
+      answer.models = fetchConvertigoGatewayModelIds({}, key, { connect: 4000, socket: 8000 });
+    }
+    if (options.withKey === true) {
+      answer.key = key;
+    }
+    return answer;
+  };
+
   C8O.agentBridge.quota = function(options) {
     options = options || {};
     var entry = getRegistry().get(resolveHandle(options.handle));

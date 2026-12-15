@@ -1406,6 +1406,18 @@ contract version under `<agents>/nocode/contract-core/` and reused as is, so
 every conversation gets the same bytes. Set the global symbol
 `assistant.nocode.contract_preload` to `false` to leave it out.
 
+## The gateway of this server for callers with no user
+
+The private sequence `agent_gateway_credential` gives a server-side caller with
+no user (the step "Ask an AI" of the workflows of `lib_WorkflowEngine_c8oforms`,
+a scheduler job) the gateway Tigo uses on this server: its address
+(`agentbridge.gateway.url`, else the Convertigo gateway) and where the server's
+key comes from (`source`: `symbol` for `agentbridge.gateway.apikey.secret`,
+`file` for `agents/convertigo/llm-api-key`, `none`). `withKey=true` adds the key
+itself, `models=true` the models the gateway offers it. It is never a per-user
+key (such a caller has no user), the key is never logged, and the sequence is
+Private: never reachable from a browser (`C8O.agentBridge.gatewayCredential`).
+
 ## Server symbols page of C8Oforms
 
 The « Server symbols » page of the C8Oforms administration shows the
