@@ -19936,7 +19936,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // agentbridge.gateway.url, else the Convertigo gateway) and the server's key (the symbol agentbridge.gateway.apikey.secret,
   // else the key file agents/convertigo/llm-api-key). Never a per-user key: such a caller has no user. withKey gives the
   // key itself, for a server-side call only (Private sequence agent_gateway_credential); models lists the models the
-  // gateway offers that key. The key is never logged.
+  // gateway offers that key, with their prices and context window (modelSpecs). The key is never logged.
   C8O.agentBridge.gatewayCredential = function(options) {
     options = options || {};
     var symbol = configuredGatewayApiKey();
@@ -19944,6 +19944,14 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var answer = { ok: true, url: convertigoGatewayUrl({}), source: key.length ? (symbol.set ? "symbol" : "file") : "none", present: key.length > 0 };
     if (options.models === true && key.length) {
       answer.models = fetchConvertigoGatewayModelIds({}, key, { connect: 4000, socket: 8000 });
+      // what the Bridge knows of each (prices per million tokens, context window), for a caller that declares the model
+      // to another runner (an AgentRunner job): the same tables as the Vibe sessions of Tigo
+      answer.modelSpecs = answer.models.map(function(id) {
+        var prices = vibeModelPricesFor(id);
+        var spec = { id: id, inputPrice: Number(prices.inputPrice), outputPrice: Number(prices.outputPrice) };
+        if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_CONTEXT_WINDOWS, id)) { spec.contextWindow = VIBE_MODEL_CONTEXT_WINDOWS[id]; }
+        return spec;
+      });
     }
     if (options.withKey === true) {
       answer.key = key;

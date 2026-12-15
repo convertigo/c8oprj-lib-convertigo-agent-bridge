@@ -1414,7 +1414,8 @@ a scheduler job) the gateway Tigo uses on this server: its address
 (`agentbridge.gateway.url`, else the Convertigo gateway) and where the server's
 key comes from (`source`: `symbol` for `agentbridge.gateway.apikey.secret`,
 `file` for `agents/convertigo/llm-api-key`, `none`). `withKey=true` adds the key
-itself, `models=true` the models the gateway offers it. It is never a per-user
+itself, `models=true` the models the gateway offers it, with `modelSpecs` (prices per million tokens and
+context window from the tables the Vibe sessions use), so that a caller can declare a model to another runner. It is never a per-user
 key (such a caller has no user), the key is never logged, and the sequence is
 Private: never reachable from a browser (`C8O.agentBridge.gatewayCredential`).
 

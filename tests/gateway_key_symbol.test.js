@@ -307,7 +307,9 @@ test("a caller with no user (a workflow step) gets the server's gateway and key,
   assert.equal(perUser.sandbox.C8O.agentBridge.gatewayCredential({ withKey: true }).key, SYMBOL_KEY);
   // the models the gateway offers the key
   withSymbol.sandbox.fetchConvertigoGatewayModelIds = (_options, key) => (key === SYMBOL_KEY ? ["mistral/mistral-large-4"] : []);
-  assert.deepEqual(plain(withSymbol.sandbox.C8O.agentBridge.gatewayCredential({ models: true }).models), ["mistral/mistral-large-4"]);
+  const listed = withSymbol.sandbox.C8O.agentBridge.gatewayCredential({ models: true });
+  assert.deepEqual(plain(listed.models), ["mistral/mistral-large-4"]);
+  assert.deepEqual(plain(listed.modelSpecs), [{ id: "mistral/mistral-large-4", inputPrice: 0.68, outputPrice: 2.09, contextWindow: 1000000 }], "the prices and window Tigo uses");
   for (const logs of [withSymbol.logs, fileOnly.logs, perUser.logs]) {
     for (const secret of SECRETS) { assert.doesNotMatch(logs.join("\n"), new RegExp(secret)); }
   }
