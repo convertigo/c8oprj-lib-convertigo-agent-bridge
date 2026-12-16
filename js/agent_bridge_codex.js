@@ -1952,9 +1952,10 @@
     return match ? match[0].replace(/[),.;]+$/, "") : "";
   }
 
-  // The one-time code of `codex login --device-auth` (CONVERTIGO_AGENT_LOGIN=device), for example ABCD-1234 or ABCD-12345.
+  // The one-time code of `codex login --device-auth` (CONVERTIGO_AGENT_LOGIN=device), for example ABCD-12345: groups of
+  // letters and digits joined by dashes, on the line after "one-time code".
   function codexDeviceCode(output) {
-    var match = String(output || "").match(/one-time code[^\n]*\n\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/);
+    var match = String(output || "").match(/one-time code[^\n]*\n\s*([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)/);
     return match ? match[1] : "";
   }
 
@@ -1986,7 +1987,7 @@
       loginMode: entry.loginMode || "browser",
       userCode: alive ? deviceCode : "",
       verificationUrl: codexLoginUrl(output),
-      message: alive ? "Waiting for Codex browser authentication." : (authenticated ? "Codex authentication completed." : "Codex authentication did not complete."),
+      message: alive ? (deviceCode.length ? "Open the Codex device page and enter the one-time code." : "Waiting for Codex browser authentication.") : (authenticated ? "Codex authentication completed." : "Codex authentication did not complete."),
       error: !alive && !authenticated ? trim(output) : "",
       startedAt: Number(entry.startedAt || 0),
       timestamp: now()
@@ -2057,6 +2058,9 @@
     pb.directory(new File(setup.workspaceRoot));
     pb.redirectOutput(stdoutFile);
     pb.redirectError(stderrFile);
+    if (loginMode === "container") {
+      stopLoginRelays(registry);
+    }
     var entry = {
       process: pb.start(),
       home: setup.codexHome,

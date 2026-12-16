@@ -95,7 +95,8 @@ const ended = claudeLogin("container", false);
 assert.equal(ended.codeRequired, false, "no code is asked once the sign-in process has ended");
 assert.equal(ended.status, "error");
 
-// 3. The pasted code goes to the login process as one line; anything else is refused before it.
+// 3. The pasted code goes to the login process as one line; anything else is refused before it, and a process that
+// no longer reads answers an error instead of an exception.
 const written = [];
 const savedWriter = { BufferedWriter, OutputStreamWriter };
 BufferedWriter = function () {
@@ -104,15 +105,64 @@ BufferedWriter = function () {
 OutputStreamWriter = function () {};
 try {
   const entry = { process: { getOutputStream: () => ({}) } };
-  assert.equal(writeLoginCode(entry, "  abc#def  "), true);
+  assert.equal(writeLoginCode(entry, "  abc#def  "), "");
   assert.deepEqual(written, ["abc#def\n"]);
-  assert.equal(writeLoginCode(entry, ""), false);
-  assert.equal(writeLoginCode(entry, "abc\ndef"), false);
-  assert.equal(writeLoginCode(entry, "x".repeat(5000)), false);
+  assert.notEqual(writeLoginCode(entry, ""), "");
+  assert.notEqual(writeLoginCode(entry, "abc\ndef"), "");
+  assert.notEqual(writeLoginCode(entry, "x".repeat(5000)), "");
   assert.equal(written.length, 1);
+  BufferedWriter = function () {
+    return { write: () => { throw new Error("Broken pipe"); }, flush: () => {} };
+  };
+  assert.match(writeLoginCode(entry, "abc#def"), /start the sign-in again/);
 } finally {
   Object.assign(global, savedWriter);
 }
+
+// 3b. agent_claude_setup with loginCode: only a code#state value reaches the process, then the status answers.
+function claudeCode(code, alive) {
+  const saved = { claudeLoginOptions, claudeLoginRuntime, providerLoginRegistry, claudeLoginKey, processAlive, writeLoginCode, requestParameter };
+  const status = C8O.agentBridge.claudeLoginStatus;
+  const calls = [];
+  claudeLoginOptions = (options) => options || {};
+  claudeLoginRuntime = () => ({ ok: true, setup: { claudeHome: "/h" } });
+  providerLoginRegistry = () => ({ get: () => ({ process: { waitFor: () => true } }) });
+  claudeLoginKey = () => "k";
+  processAlive = () => alive;
+  writeLoginCode = (_entry, value) => { calls.push(value); return ""; };
+  requestParameter = () => "";
+  C8O.agentBridge.claudeLoginStatus = () => ({ status: "authenticated" });
+  try {
+    return { result: C8O.agentBridge.claudeLoginCode({ loginCode: code }), calls };
+  } finally {
+    Object.assign(global, saved);
+    C8O.agentBridge.claudeLoginStatus = status;
+  }
+}
+const partial = claudeCode("abc", true);
+assert.equal(partial.result.ok, false);
+assert.match(partial.result.error, /whole code/);
+assert.equal(partial.calls.length, 0, "a code without its state never reaches the CLI");
+const pasted = claudeCode(" abc#def ", true);
+assert.deepEqual(pasted.calls, ["abc#def"]);
+assert.equal(pasted.result.status, "authenticated");
+const late = claudeCode("abc#def", false);
+assert.equal(late.result.status, "login_required");
+assert.equal(late.calls.length, 0);
+
+// 3c. The relay script parses and exits when it can listen nowhere.
+let relaySource = "";
+const savedRelay = { writeTextFile, ensureDirectory, filePath };
+writeTextFile = (_file, text) => { relaySource = text; };
+ensureDirectory = () => {};
+filePath = () => "/install/c8o-login-relay.js";
+try {
+  ensureLoginRelayScript("/install");
+} finally {
+  Object.assign(global, savedRelay);
+}
+new vm.Script(relaySource, { filename: "c8o-login-relay.js" });
+assert.match(relaySource, /process\.exit\(1\)/);
 
 // 4. Codex: the device code is read from the CLI's output, colours removed; the browser mode has none.
 const deviceOutput = [
@@ -126,6 +176,7 @@ const deviceOutput = [
   ""
 ].join("\n");
 assert.equal(codexDeviceCode(stripTerminalCodes(deviceOutput)), "ABCD-12345");
+assert.equal(codexDeviceCode("Enter this one-time code\n   wxyz-9876-ab\n"), "wxyz-9876-ab", "another code format still shows");
 assert.equal(codexDeviceCode("Starting local login server on http://localhost:1455."), "");
 
 function codexLogin(entry, alive) {
@@ -152,3 +203,49 @@ assert.equal(browser.loginMode, "browser");
 assert.equal(browser.userCode, "");
 assert.equal(relayStopped, true, "the callback relay stops with the sign-in");
 assert.equal(relayed.relay, null);
+
+// 5. codexLoginStart: the Studio command is unchanged; device and container modes differ only where they must.
+function codexStart(mode) {
+  const names = ["agentLoginMode", "codexLoginOptions", "detectCodexRuntimePresence", "bootstrapCodexHome", "codexLoginKey",
+    "codexLoginRegistry", "verifiedCodexAuthentication", "runCommandCaptured", "ProcessBuilder", "toJavaList", "envObjectToMap",
+    "codexRuntimeEnv", "applyEngineProxyEnvironment", "startLoginRelay", "stopLoginRelays", "publicCodexLogin"];
+  const saved = {};
+  names.forEach((name) => { saved[name] = global[name]; });
+  const seen = { relays: 0, stops: 0 };
+  agentLoginMode = () => mode;
+  codexLoginOptions = (options) => options || {};
+  detectCodexRuntimePresence = () => ({ codex: { found: true, path: "/bin/codex" }, codexHome: "/h", workspaceRoot: "/w", installDir: "/i" });
+  bootstrapCodexHome = () => ({});
+  codexLoginKey = () => "k";
+  codexLoginRegistry = () => ({ get: () => null, put: () => {} });
+  verifiedCodexAuthentication = () => ({ configured: false });
+  runCommandCaptured = () => ({});
+  toJavaList = (list) => list;
+  ProcessBuilder = function (list) {
+    seen.command = list;
+    return { environment: () => ({}), directory() {}, redirectOutput() {}, redirectError() {}, start: () => ({}) };
+  };
+  envObjectToMap = () => {};
+  codexRuntimeEnv = () => ({});
+  applyEngineProxyEnvironment = () => {};
+  startLoginRelay = () => { seen.relays++; return { destroy() {} }; };
+  stopLoginRelays = () => { seen.stops++; };
+  publicCodexLogin = (entry) => entry;
+  try {
+    seen.entry = C8O.agentBridge.codexLoginStart({});
+    return seen;
+  } finally {
+    Object.assign(global, saved);
+  }
+}
+const local = codexStart("local");
+assert.deepEqual(local.command, ["/bin/codex", "login"]);
+assert.equal(local.relays + local.stops, 0, "no relay in the Studio");
+assert.equal(local.entry.relay, null);
+const deviceStart = codexStart("device");
+assert.deepEqual(deviceStart.command, ["/bin/codex", "login", "--device-auth"]);
+assert.equal(deviceStart.relays, 0);
+const containerStart = codexStart("container");
+assert.deepEqual(containerStart.command, ["/bin/codex", "login"]);
+assert.equal(containerStart.stops, 1, "the relays of earlier logins stop first");
+assert.equal(containerStart.relays, 1);

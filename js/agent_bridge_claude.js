@@ -1452,8 +1452,14 @@
     if (entry === null || typeof entry === "undefined" || !processAlive(entry.process)) {
       return { ok: false, status: "login_required", error: "No Claude sign-in is waiting for a code: start the sign-in again.", timestamp: now() };
     }
-    if (!writeLoginCode(entry, (options && options.loginCode) || requestParameter("loginCode"))) {
-      return { ok: false, status: "waiting_for_login", error: "The sign-in code is empty or not a single line.", timestamp: now() };
+    // The page shows code#state: anything else is refused before the CLI, which would wait without a word.
+    var code = trim((options && options.loginCode) || requestParameter("loginCode"));
+    if (!/^[^#\s]+#[^#\s]+$/.test(code)) {
+      return { ok: false, status: "waiting_for_login", codeRequired: true, error: "Paste the whole code the Claude page shows.", timestamp: now() };
+    }
+    var writeError = writeLoginCode(entry, code);
+    if (writeError.length) {
+      return { ok: false, status: processAlive(entry.process) ? "waiting_for_login" : "login_required", error: writeError, timestamp: now() };
     }
     try { entry.process.waitFor(20, Packages.java.util.concurrent.TimeUnit.SECONDS); } catch (_ignoreClaudeCodeWait) {}
     return C8O.agentBridge.claudeLoginStatus(options);
