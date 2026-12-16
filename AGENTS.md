@@ -120,6 +120,16 @@ same context.
   Studio (a Windows reboot may also be needed). An older bundle is not a proven
   workaround: this discovery code predates the 0.4.x releases.
 
+## Tigo's role in the agent instructions
+
+- `tigoRoleRule(noCode)` (js/agent_bridge_common.js) is in the instructions of every agent: the No Code and Studio
+  AGENTS.md of Vibe and Codex (`agentSkillInstructions`), the CLAUDE.md of Claude (`claudeInstructions`,
+  `claudeFlowInstructions`), the Flow facade home (`vibeFlowFacadeAgents`), and a Studio Vibe home after the MCP's
+  `_setupVibe` (`ensureVibeStudioRoleRule`, once, before the compaction rules). Tigo never compares Convertigo with
+  other platforms nor recommends another product; asked to, it says so, states what blocks and offers the Convertigo
+  routes, and stays honest. Run `node --test tests/tigo_role_rule.test.js`. The live check is
+  `tests/preflight/role_live.py` of lib_ConvertigoMCP (one paid turn).
+
 ## Claude Code Integration
 
 - Main file: `js/agent_bridge_claude.js`, loaded after the Codex file by
