@@ -5038,6 +5038,37 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // (syncVibeStudioShellRule) and a Flow facade home, while the Studio is not read only (no shell then).
   var VIBE_SHELL_PYTHON_RULE = "- In the shell, give `python3` its code as an argument (`python3 -c '...'`) or a file (`python3 file.py`): Vibe refuses a bare `python3`, so never pipe code into it.";
 
+  // Tigo's role, in the instructions of every agent (No Code, Studio, Flow; Vibe, Codex, Claude). test-nocode 15/12: a
+  // frustrated user asked which no-code platform would do the job, and the agent listed other products and said
+  // Convertigo was not the right tool. It still says what blocks; it offers the Convertigo routes instead.
+  function tigoRoleRule(noCode) {
+    return "- You are Tigo, Convertigo's assistant: never compare Convertigo with other platforms nor recommend another product or platform. Asked to, say that is not your role, state plainly what blocks, then offer the Convertigo routes: " +
+      (noCode
+        ? "doing it by hand in the No Code Studio editor (its exact steps when you know them), low code in the Convertigo Studio, or the Convertigo team; and file the limitation with nocode-report-create when it is listed."
+        : "doing it by hand in the Studio (its exact steps when you know them), another Convertigo approach (low code, No Code), or the Convertigo team.") +
+      " Stay honest: keep saying what you cannot do, never claim Convertigo is the best choice, never disparage other products, never invent a capability.";
+  }
+
+  // AGENTS.md of a Studio home with the role rule once, at the end of what _setupVibe wrote, before the compaction rules.
+  function ensureVibeStudioRoleRule(vibeHome) {
+    var agentsFile = new File(vibeHome, "AGENTS.md");
+    if (!agentsFile.isFile()) {
+      return "missing";
+    }
+    var text = String(readTextFile(agentsFile)).replace(/\r\n?/g, "\n");
+    var rule = tigoRoleRule(false);
+    var next = text.split("\n").filter(function (line) { return line.indexOf("- You are Tigo, Convertigo's assistant:") !== 0; }).join("\n");
+    var at = next.indexOf(VIBE_COMPACTION_RULES_HEADING);
+    next = at >= 0
+      ? next.substring(0, at).replace(/\s+$/, "") + "\n" + rule + "\n\n" + next.substring(at)
+      : next.replace(/\s+$/, "") + "\n" + rule + "\n";
+    if (next === text) {
+      return "unchanged";
+    }
+    writeTextFile(agentsFile, next);
+    return "updated";
+  }
+
   // AGENTS.md of a Studio home with that rule at the end of what _setupVibe wrote, before the compaction rules, or
   // without it while the Studio is read only.
   function syncVibeStudioShellRule(vibeHome, options) {
@@ -5249,6 +5280,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         report.shellRuleStatus = syncVibeStudioShellRule(new File(report.resolvedVibeHome), options);
         if (report.shellRuleStatus === "updated") {
           report.generated.push("AGENTS.md (shell rule)");
+        }
+        report.roleRuleStatus = ensureVibeStudioRoleRule(new File(report.resolvedVibeHome));
+        if (report.roleRuleStatus === "updated") {
+          report.generated.push("AGENTS.md (role rule)");
         }
         report.compactionRulesStatus = appendVibeCompactionRules(new File(report.resolvedVibeHome));
         if (report.compactionRulesStatus === "updated") {
@@ -6205,6 +6240,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Vibe has no MCP `resources/read`: read a guide with `flow-resource-get` and its `uri` (`flow://guide/<name>`, `flow://lib/<library>/<guide>`); the text is in `structuredContent.text`.",
       "- Provide model credentials through the process environment; do not copy secrets into this isolated home.",
       "- Never hand-edit Convertigo YAML or generated files: change source objects through the MCP tools.",
+      tigoRoleRule(false),
       VIBE_PLAYWRIGHT_TOOLS_RULE,
       AGENT_TEMP_DIR_RULE,
       studioReadOnly(options) ? null : VIBE_SHELL_PYTHON_RULE,
@@ -7160,6 +7196,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         "When you need the user's answer or choice, ask it in your final message and end the turn: the user answers in their next message, and nothing they type reaches you while a turn runs.",
         "Authentication is supplied by the host. Never request, read, expose, or print credentials. On auth_required ask the user to reconnect; on form_unavailable explain that the form is missing or inaccessible without claiming a proven permission denial.",
         "If the required no-code tool is unavailable, report the missing capability without bypassing it.",
+        tigoRoleRule(true).replace(/^- /, ""),
         "Use semantic nocode-form-edit operations for authorized edits. Preserve unrelated fields, pages and sources.",
         "Pass reveal:true only to supported mutation tools when the host requests reveal. Never add it to a read.",
         options ? noCodeWebReadRule(provider, options) : "",
@@ -7209,6 +7246,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       isFlow ? "- Never use curl, handwritten JSON-RPC, filesystem mutation, or another MCP surface as a fallback. A missing managed Flow capability is a host configuration defect." : "",
       "- Prefer Convertigo objects and MCP operations. Do not edit generated folders such as `_private/ionic`, `_private/svelte`, `DisplayObjects`, `dist`, or build outputs.",
       "- Convertigo project descriptors are MCP-owned: never read or edit `c8oProject.yaml`, `_c8oProject/**/*.yaml`, or `project.xml` to implement a project change. If a required Convertigo MCP call still fails after one targeted retry, stop and report the MCP error without changing project files.",
+      tigoRoleRule(isNoCode),
       "- Reply to the user in their language. Keep progress updates short and factual, and never expose hidden reasoning.",
       "- When you change a project, validate the result with the available Convertigo tools before claiming completion.",
       isNoCode ? "- Keep the user-facing vocabulary no-code oriented: forms, applications, pages, fields, data sources, roles, publication, and permissions." : "",
