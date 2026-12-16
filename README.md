@@ -65,6 +65,20 @@ as quiet. Set `agentbridge.mcp.nolog=false` on the engine to start logging the
 next authorized Bridge request after its caller check. Existing agent sessions
 pick up the setting on their next request. Credential exchanges stay quiet.
 
+## Sign-in from a container
+
+In a container, the login server of a CLI listens on the container's loopback, and the sign-in page sends the
+browser back to the loopback of the user's machine, so the callback never arrives. Set the environment variable
+`CONVERTIGO_AGENT_LOGIN` of the engine:
+
+- `container`: `agent_claude_setup` answers the Claude page that shows a code (`verificationUrl`, `codeRequired`),
+  and takes the pasted code with the `loginCode` parameter. Codex keeps its browser sign-in: publish port 1455
+  (`127.0.0.1:1455:1455`) and the Bridge relays it to the container's loopback for the length of the login.
+- `device`: as `container`, but Codex signs in with a device code (`userCode`, `verificationUrl`), which the ChatGPT
+  account must allow in its security settings.
+
+Without the variable, the sign-in is the Studio's: the browser calls back this machine.
+
 ## Sequences
 
 ### agent_claude_close

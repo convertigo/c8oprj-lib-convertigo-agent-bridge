@@ -1952,8 +1952,14 @@
     return match ? match[0].replace(/[),.;]+$/, "") : "";
   }
 
+  // The one-time code of `codex login --device-auth` (CONVERTIGO_AGENT_LOGIN=device), for example ABCD-1234 or ABCD-12345.
+  function codexDeviceCode(output) {
+    var match = String(output || "").match(/one-time code[^\n]*\n\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/);
+    return match ? match[1] : "";
+  }
+
   function publicCodexLogin(entry) {
-    var output = codexLoginOutput(entry);
+    var output = stripTerminalCodes(codexLoginOutput(entry));
     var alive = processAlive(entry.process);
     var exitCode = -1;
     if (!alive) {
@@ -1967,12 +1973,18 @@
       exitCode = 0;
     }
     var authenticated = authentication.configured === true && (!alive || credentialsUpdated);
+    if (!alive) {
+      stopLoginRelay(entry);
+    }
+    var deviceCode = entry.loginMode === "device" ? codexDeviceCode(output) : "";
     return {
       ok: alive || authenticated,
       status: alive ? "waiting_for_login" : (authenticated ? "authenticated" : "error"),
       running: alive,
       authenticated: authenticated,
       home: entry.home,
+      loginMode: entry.loginMode || "browser",
+      userCode: alive ? deviceCode : "",
       verificationUrl: codexLoginUrl(output),
       message: alive ? "Waiting for Codex browser authentication." : (authenticated ? "Codex authentication completed." : "Codex authentication did not complete."),
       error: !alive && !authenticated ? trim(output) : "",
@@ -2037,7 +2049,9 @@
     });
     var stdoutFile = File.createTempFile("c8o-codex-login-out-", ".log");
     var stderrFile = File.createTempFile("c8o-codex-login-err-", ".log");
-    var pb = new ProcessBuilder(toJavaList([setup.codex.path, "login"]));
+    // From a container (agentLoginMode): a device code, or the browser sign-in with its callback port relayed.
+    var loginMode = agentLoginMode();
+    var pb = new ProcessBuilder(toJavaList(loginMode === "device" ? [setup.codex.path, "login", "--device-auth"] : [setup.codex.path, "login"]));
     envObjectToMap(pb.environment(), codexRuntimeEnv(loginOptions, setup.codexHome));
     applyEngineProxyEnvironment(pb.environment(), "https://auth.openai.com");
     pb.directory(new File(setup.workspaceRoot));
@@ -2048,6 +2062,8 @@
       home: setup.codexHome,
       stdoutFile: stdoutFile,
       stderrFile: stderrFile,
+      loginMode: loginMode === "device" ? "device" : "browser",
+      relay: loginMode === "container" ? startLoginRelay(loginOptions, setup.installDir, 1455) : null,
       startedAt: now()
     };
     registry.put(key, entry);

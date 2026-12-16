@@ -113,7 +113,7 @@
     // The managed Assistant sends handles. Legacy callers may still send the raw credentials.
     var parameters = request.getParameterNames();
     while (parameters.hasMoreElements()) {
-      if (/^(?:mcpBearerToken|nocodeMcpToken|mcpToken|gatewayKey|gatewayApiKey|apiKey|token|key|secret)$/i.test(String(parameters.nextElement()))) {
+      if (/^(?:mcpBearerToken|nocodeMcpToken|mcpToken|gatewayKey|gatewayApiKey|apiKey|token|key|secret|loginCode)$/i.test(String(parameters.nextElement()))) {
         return true;
       }
     }
