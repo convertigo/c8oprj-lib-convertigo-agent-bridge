@@ -102,10 +102,14 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // mistral/deepseek-v4-1-flash-1017 (DeepSeek V4.1 Flash, Mistral Public Preview): a 1M window as Mistral's
   // documentation gives it (docs.mistral.ai, 2026-12-08), not measured to its end: the largest prompt of the 43 calls
   // the gateway billed on 2026-12-08 was 44,856 tokens. Same margin as the other 1M models.
+  // mistral/mistral-5-0-flash and mistral/mistral-5-0-nano (Mistral 5 Flash and Nano, Mistral Public Preview): a 1M
+  // window as Mistral gives it (2026-12-18), not measured to its end. Same margin.
   var VIBE_MODEL_COMPACT_THRESHOLDS = {
     "mistral/zai-glm-5-3": 950000,
     "mistral/mistral-large-4": 950000,
-    "mistral/deepseek-v4-1-flash-1017": 950000
+    "mistral/deepseek-v4-1-flash-1017": 950000,
+    "mistral/mistral-5-0-flash": 950000,
+    "mistral/mistral-5-0-nano": 950000
   };
   // Real context window per model (Vibe max_context_length), when measured: GLM 5.3 accepted a
   // 975,713-token prompt through the Convertigo gateway. Unknown models declare no window. DeepSeek V4.1 Flash: 1M from
@@ -114,7 +118,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var VIBE_MODEL_CONTEXT_WINDOWS = {
     "mistral/zai-glm-5-3": 1000000,
     "mistral/mistral-large-4": 1000000,
-    "mistral/deepseek-v4-1-flash-1017": 1000000
+    "mistral/deepseek-v4-1-flash-1017": 1000000,
+    "mistral/mistral-5-0-flash": 1000000,
+    "mistral/mistral-5-0-nano": 1000000
   };
   // Output cap per request (Vibe max_output_tokens), when the model has one below its context window. Vibe 3 sends
   // max_tokens = the room left in max_context_length when no cap is declared, and Mistral Large 4 refuses more than
@@ -122,6 +128,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Vibe 3.1 (3.1.0 and 3.1.5) sends no max_tokens on an agent call, window declared or not: on the gateway's records
   // of 2026-12-06 to 2026-12-08, 1,960 Mistral Large 4 and 36 DeepSeek V4.1 Flash agent calls went without one. So
   // DeepSeek V4.1 Flash has no entry: the cap it accepts is not measured (it needs a direct gateway call).
+  // Mistral 5 Flash and Nano have none either: through the gateway both took max_tokens 262,145 and 999,999 (direct
+  // calls, 2026-12-18).
   var VIBE_MODEL_MAX_OUTPUT_TOKENS = {
     "mistral/mistral-large-4": 262144
   };
@@ -129,12 +137,35 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // mistral/mistral-large-4 was fitted on 40 calls the gateway billed (2026-10-18): every one matches to the cent.
   // mistral/deepseek-v4-1-flash-1017: Mistral's published prices (docs.mistral.ai/inference/pricing), which all 43 calls
   // the gateway billed on 2026-12-08 match exactly (reasoning tokens count as output).
+  // mistral/mistral-5-0-flash and mistral/mistral-5-0-nano: the prices the gateway bills them at (its model info,
+  // 2026-12-18), Nano half of Flash; the cost the gateway returned for 10 direct calls matches them exactly.
   // Other models keep the GLM 5.3 prices.
   var VIBE_MODEL_PRICES = {
     "mistral/zai-glm-5-3": { inputPrice: "1.4", cachedInputPrice: "0.14", outputPrice: "4.4" },
     "mistral/mistral-large-4": { inputPrice: "0.68", cachedInputPrice: "0.068", outputPrice: "2.09" },
-    "mistral/deepseek-v4-1-flash-1017": { inputPrice: "0.3", cachedInputPrice: "0.007", outputPrice: "1.2" }
+    "mistral/deepseek-v4-1-flash-1017": { inputPrice: "0.3", cachedInputPrice: "0.007", outputPrice: "1.2" },
+    "mistral/mistral-5-0-flash": { inputPrice: "0.21", cachedInputPrice: "0.025", outputPrice: "0.6" },
+    "mistral/mistral-5-0-nano": { inputPrice: "0.105", cachedInputPrice: "0.0125", outputPrice: "0.3" }
   };
+  // Other spellings of the models of the tables above. Mistral publishes Mistral 5 Flash and Nano both as
+  // mistral-5-0-flash / mistral-5-0-nano and as mistral-5-flash / mistral-5-nano, and a gateway may give a model a dated
+  // suffix (as deepseek-v4-1-flash-1017): such a name, with or without the mistral/ path, takes the entry of the
+  // table's name. A model setting (agentbridge.gateway.models) still goes by the name the gateway lists.
+  var GATEWAY_MODEL_SPELLINGS = [
+    { pattern: /^(?:mistral\/)?mistral-5(?:-0)?-flash(?:-\d{4})?$/i, name: "mistral/mistral-5-0-flash" },
+    { pattern: /^(?:mistral\/)?mistral-5(?:-0)?-nano(?:-\d{4})?$/i, name: "mistral/mistral-5-0-nano" }
+  ];
+
+  // The name a model has in the tables: the table's spelling of a known model (GATEWAY_MODEL_SPELLINGS), else itself.
+  function gatewayModelTableName(model) {
+    var key = trim(model);
+    for (var i = 0; i < GATEWAY_MODEL_SPELLINGS.length; i++) {
+      if (GATEWAY_MODEL_SPELLINGS[i].pattern.test(key)) {
+        return GATEWAY_MODEL_SPELLINGS[i].name;
+      }
+    }
+    return key;
+  }
   var VIBE_DEFAULT_PRICES = VIBE_MODEL_PRICES["mistral/zai-glm-5-3"];
 
   // Settings per model of the gateway, for a gateway whose models the tables above do not know (a customer's own
@@ -305,7 +336,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   function vibeTableModelPricesFor(model) {
-    var key = trim(model);
+    var key = gatewayModelTableName(model);
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_PRICES, key)) {
       return VIBE_MODEL_PRICES[key];
     }
@@ -325,13 +356,17 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // (probed); where it refuses medium, the clamp (vibeThinkingFor, gatewayEffortFor) moves it up to high.
   // mistral/deepseek-v4-1-flash-1017 has no entry: no run measured a level against another. The gateway takes low, high
   // and max for it (probed on test-nocode, 2026-12-08; Mistral refuses medium and lists none, low, high, xhigh and
-  // max), so the profile's medium starts it on high.
+  // max), so the profile's medium starts it on high. mistral/mistral-5-0-flash and mistral/mistral-5-0-nano: no entry
+  // either. Mistral takes low, high and max for both and refuses none, minimal, medium and xhigh (direct calls through
+  // the gateway, 2026-12-18), so they start on high as DeepSeek does. A gateway that does not declare reasoning_effort
+  // for them (LiteLLM: UnsupportedParamsError, until allowed_openai_params lists it) refuses every level: the probe
+  // finds none and the turns send no reasoning_effort; the models still reason at Mistral's default.
   var VIBE_MODEL_DEFAULT_THINKING = {
     "mistral/mistral-large-4": "medium"
   };
 
   function vibeModelDefaultThinking(model) {
-    var key = trim(model);
+    var key = gatewayModelTableName(model);
     if (!key.length) {
       return "";
     }
@@ -2034,7 +2069,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // Mistral Large 4 accepts image inputs. GLM keeps its verified text-only behavior. DeepSeek V4.1 Flash
   // (deepseek-v4-1-flash-1017) takes them on the strength of Mistral's documentation (text and image input), by the
   // user's decision of 2026-12-08, without any image sent through the gateway yet: the first Tigo turn with an image
-  // after the release that carries it is installed is the check.
+  // after the release that carries it is installed is the check. Mistral 5 Flash and Nano (mistral-5-0-flash,
+  // mistral-5-0-nano, also spelled mistral-5-flash, mistral-5-nano) read images too: each named the two colours of a
+  // test picture sent through the gateway (2026-12-18).
   // Match the full gateway id as well as the alias used by the ACP session.
   // The images setting of agentbridge.gateway.models wins, for any model.
   function gatewayModelSupportsImages(name) {
@@ -2042,7 +2079,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (configured !== undefined) {
       return configured === true;
     }
-    return /^(?:mistral-large-4|deepseek-v4-1-flash)(?:[-.]|$)/i.test(gatewayModelAlias(name));
+    return /^(?:mistral-large-4|deepseek-v4-1-flash|mistral-5(?:-0)?-(?:flash|nano))(?:[-.]|$)/i.test(gatewayModelAlias(name));
   }
 
   // The model of a side function (Flash, the verifier, image descriptions) -------------------------------------------
@@ -2327,6 +2364,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (configured !== undefined) {
       return configured;
     }
+    key = gatewayModelTableName(key);
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_CONTEXT_WINDOWS, key)) {
       return VIBE_MODEL_CONTEXT_WINDOWS[key];
     }
@@ -2351,11 +2389,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return !knownWindow || configured < knownWindow ? configured : 0;
     }
     var table = 0;
-    if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, key)) {
-      table = VIBE_MODEL_MAX_OUTPUT_TOKENS[key];
+    var tableKey = gatewayModelTableName(key);
+    if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, tableKey)) {
+      table = VIBE_MODEL_MAX_OUTPUT_TOKENS[tableKey];
     }
     for (var name in VIBE_MODEL_MAX_OUTPUT_TOKENS) {
-      if (!table && Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, name) && gatewayModelAlias(name) === key) {
+      if (!table && Object.prototype.hasOwnProperty.call(VIBE_MODEL_MAX_OUTPUT_TOKENS, name) && gatewayModelAlias(name) === tableKey) {
         table = VIBE_MODEL_MAX_OUTPUT_TOKENS[name];
       }
     }
@@ -2382,6 +2421,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         return derivedCompactThreshold(setting.contextWindow, vibeMaxOutputTokensFor(key));
       }
     }
+    key = gatewayModelTableName(key);
     if (Object.prototype.hasOwnProperty.call(VIBE_MODEL_COMPACT_THRESHOLDS, key)) {
       return VIBE_MODEL_COMPACT_THRESHOLDS[key];
     }
