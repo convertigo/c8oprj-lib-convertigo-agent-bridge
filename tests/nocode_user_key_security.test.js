@@ -195,6 +195,34 @@ test("T8: a key past its lifetime, then purged, fails closed", () => {
   assert.equal(sandbox.convertigoGatewayApiKey(Object.assign({ gatewayKeyHandle: HANDLE }, NOCODE), "/home"), "", "never the server key");
 });
 
+test("T11: a prewarmed or kept-alive process stays with the user it started for, whose key it holds", () => {
+  const { sandbox } = load();
+  const spare = { provider: "vibe", vibeProfile: "convertigo", ownerKey: "ann@example.com", prewarm: true };
+  const bob = Object.assign({}, NOCODE, { userId: "bob@example.com" });
+  const nobody = Object.assign({}, NOCODE, { userId: "" });
+  assert.equal(sandbox.userGatewayKeyOwnerRefusal(spare, NOCODE, true), null, "its owner takes it");
+  const refused = sandbox.userGatewayKeyOwnerRefusal(spare, bob, true);
+  assert.equal(refused.code, "conversation_not_owned", "another user's start neither takes it nor restarts it with its session");
+  assert.doesNotMatch(JSON.stringify(refused), /ann@example\.com|bob@example\.com|sk-/, "the refusal names no user and no key");
+  assert.equal(sandbox.userGatewayKeyOwnerRefusal(spare, bob, false).code, "conversation_not_owned", "another user's prompt");
+  assert.equal(sandbox.userGatewayKeyOwnerRefusal(spare, nobody, true).code, "conversation_not_owned", "a start that names no user");
+  assert.equal(sandbox.userGatewayKeyOwnerRefusal(spare, nobody, false), null, "a prompt that names no user: its key handle decides (T6)");
+  assert.equal(sandbox.userGatewayKeyOwnerRefusal({ provider: "vibe", ownerKey: "" }, bob, true), null, "a settings probe has no owner");
+  assert.equal(load({ registered: false, sequence: false }).sandbox.userGatewayKeyOwnerRefusal(spare, bob, true), null, "other servers keep their behaviour");
+  // in vibeStartSteps, before anything takes, extends or restarts the process found under the handle
+  const vibe = fs.readFileSync(path.join(root, "js/agent_bridge_vibe.js"), "utf8");
+  const start = vibe.indexOf("function vibeStartSteps(");
+  const owner = vibe.indexOf("userGatewayKeyOwnerRefusal(existing, options, true)", start);
+  assert.ok(start > 0 && owner > start, "checked at the start");
+  for (const later of ["A prewarm never changes a process", "options.sessionId = trim(inPlaceOf.sessionId)", "options.sessionId = trim(existing.sessionId)",
+    "existing.prewarm = false;", "rememberEntryGatewayKey(existing, options);"]) {
+    const at = vibe.indexOf(later, start);
+    assert.ok(at > owner, later);
+  }
+  const prompt = vibe.indexOf("var promptOwnerRefusal = userGatewayKeyOwnerRefusal(entry, options, false);");
+  assert.ok(prompt > 0 && prompt < vibe.indexOf("rememberEntryGatewayKey(entry, entryGatewayKeyOptions(entry, options));"), "at each prompt, before its key is used");
+});
+
 test("T10: an entry's key stays redacted after a new handle of the same key, a generation 2 and the purge of every handle", () => {
   const HANDLE_RENEWED = "lib_ConvertigoAssistant.gatewayKey." + "1e".repeat(16);
   const HANDLE_GEN2 = "lib_ConvertigoAssistant.gatewayKey." + "2d".repeat(16);

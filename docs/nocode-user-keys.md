@@ -34,6 +34,13 @@ Bridge
   No Code server can read these keys (and the No Code MCP tokens). On such a server, no MCP bearer other than
   WEB_ADMIN may run server code or do authoring: the No Code token has no execution right. Operators should not
   co-host untrusted low-code projects there.
+- **A process stays with its user:** on a server with per-user keys, a Vibe process (a prewarmed spare, kept alive up
+  to `agentbridge.vibe.prewarm_ttl_seconds`, or a conversation's) belongs to the user it started for, whose key its
+  environment holds (`entry.ownerKey`). A start on its handle by another user, or by a call that names no user, is
+  refused with `conversation_not_owned` before anything takes it, extends it or restarts it with its session; so is a
+  prompt that names another user. The process is left as it is (`userGatewayKeyOwnerRefusal`, T11). A prewarm runs
+  only on a key the Assistant already holds for that user, and the first message of its conversation restarts it if
+  that user's key changed since (`gateway_key_changed`).
 - **Lifetime:** a key past its lifetime starts nothing. A running process goes on with the key it holds (the Bridge
   accepts it by fingerprint at a prompt, for image description and for the Claude Code probe).
 - **Expiry in LiteLLM (A1/A2):** a server key expires 120 min after its last get, and each get that finds less than

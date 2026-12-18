@@ -1284,6 +1284,8 @@ Printed `todo({...})` calls are recognized too. After bounded nudges fail, the t
   1.104 on: the type decides, never the status; entity `team_member` = scope member) is
   `{code: "budget_exceeded", scope, retryable: false}` on every error event, without the gateway message or ids.
   RPM/TPM and upstream 429s, and a 422 that is not a budget, keep their handling.
+- On a server with per-user keys a Vibe process, a prewarmed or kept-alive one included, stays with the user it started
+  for: another user's start or prompt on its handle gets `conversation_not_owned` (`userGatewayKeyOwnerRefusal`).
 - Vibe on the gateway loads `sandbox/python/c8o_gateway_budget.py` (`C8O_GATEWAY_BUDGET_HOOK=1`). A budget 4xx is
   then not retried, and the hook prints `C8O_GATEWAY_BUDGET_EXCEEDED {"scope": …}` on stderr. Claude Code on a gateway
   model asks the gateway once at its first 429 retry. A Codex `error` with `willRetry` does not end the turn. The

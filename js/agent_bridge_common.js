@@ -3019,6 +3019,33 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     };
   }
 
+  // null, or the refusal of a call on another user's process. On a server with per-user keys a process (a prewarmed
+  // spare or a kept-alive one included) belongs to the user it started for, whose key its environment holds: another
+  // user's start on its handle neither takes it, nor restarts it on that user's key with its session, and another user's
+  // prompt does not run on its key. The process is left as it is. requireUser: a call without a user is refused too (a
+  // start; a prompt that names no user is checked by its key handle, userGatewayCredential).
+  function userGatewayKeyOwnerRefusal(entry, options, requireUser) {
+    if (!entry || !serverUsesUserGatewayKeys()) {
+      return null;
+    }
+    var owner = trim(entry.ownerKey);
+    if (!owner.length) {
+      return null;
+    }
+    options = options || {};
+    var user = trim(options.userId || optionOrRequest(options, "userId"));
+    if (user === owner || (!user.length && requireUser !== true)) {
+      return null;
+    }
+    return {
+      ok: false,
+      status: "failed",
+      code: "conversation_not_owned",
+      error: "conversation_not_owned: This agent session belongs to another user.",
+      timestamp: now()
+    };
+  }
+
   // The per-user key replaces whatever the engine's environment or a home .env held: a No Code process gets its user's
   // key, or no gateway key at all. unset: the names the process must not inherit from the engine (startProcess).
   function applyUserGatewayKey(env, options, provider) {

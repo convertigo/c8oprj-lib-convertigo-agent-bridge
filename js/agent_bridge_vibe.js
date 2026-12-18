@@ -557,6 +557,12 @@
       sweepIfDue(registry, sweepClock(), 0, {});
     } catch (_ignoreStartSweep) {}
     var existing = registry.get(handle);
+    // per-user keys: another user's process (a prewarm included) is never taken, nor restarted with its session
+    var ownerRefusal = existing !== null && typeof existing !== "undefined" ? userGatewayKeyOwnerRefusal(existing, options, true) : null;
+    if (ownerRefusal !== null) {
+      ownerRefusal.handle = handle;
+      return ownerRefusal;
+    }
     var timeoutMs = intValue(options.requestTimeoutMs, 60000, 1000, 600000);
     // A restart within the running turn (restartVibeInPlace): the old process stops here, without any event, and the
     // new one takes its turn and its event stream (adoptVibeTurn).
@@ -1556,6 +1562,12 @@
     if (noCodeRefusal !== null) {
       noCodeRefusal.handle = handle;
       return noCodeRefusal;
+    }
+    // per-user keys: a prompt of another user never runs on this process and its user's key
+    var promptOwnerRefusal = userGatewayKeyOwnerRefusal(entry, options, false);
+    if (promptOwnerRefusal !== null) {
+      promptOwnerRefusal.handle = handle;
+      return promptOwnerRefusal;
     }
     // per-user keys: the user's key is still there at each prompt (the Assistant drops it with the right), or no prompt
     if (entry.userGatewayKeys === true) {
