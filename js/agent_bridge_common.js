@@ -3905,12 +3905,117 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // reads `request`, `jsonOnly` and, as a fallback, `descriptorVersion`).
   var VIBE_MCP_URL_OWNER_PARAMETER = "from_bridge";
 
+  // The engine this Bridge runs in, as an agent of this engine reaches it: on a server, several engines can share one
+  // address and one workspace behind a front without affinity (ACOSS, 18/12), and the address a conversation keeps for
+  // the Convertigo MCP (application_server.convertigo.url, or the address the panel was opened on) then reaches any of
+  // them. The MCP keeps the leases of its managed tokens and the requests of the panel (write confirmations, preview
+  // captures) in the memory of the engine that made them: a call that lands on another engine is refused ("this engine
+  // holds no lease") or waits for a card that never shows. An agent therefore calls the MCP of its own engine, on the
+  // loopback address and the HTTP port this engine is called on (the Assistant calls the Bridge there since
+  // 1.6.0-beta.66). A Studio of a desktop keeps its address, and so does an engine only called over TLS.
+  var LOCAL_ENGINE_HTTP_KEY = "lib_ConvertigoAgentBridge.localEngineHttp";
+
+  function engineIsLocalStudio() {
+    if (engineIsStudio()) {
+      return true;
+    }
+    try {
+      return Engine.isDesktopStudio() === true;
+    } catch (_ignoreNoDesktopStudio) {
+      return false;
+    }
+  }
+
+  // {port, contextPath} of the HTTP connector this engine is called on, or null. It is read from the request of the call
+  // and kept for the calls made out of a request (a Vibe started again by a thread of the Bridge).
+  function localEngineHttp() {
+    var store = null;
+    try {
+      store = context.server;
+    } catch (_noServerStore) {}
+    try {
+      var request = context.httpServletRequest;
+      if (request !== null && typeof request !== "undefined") {
+        var tls = false;
+        var names = ["javax.servlet.request.ssl_session_id", "javax.servlet.request.cipher_suite",
+          "jakarta.servlet.request.ssl_session_id", "jakarta.servlet.request.cipher_suite"];
+        for (var i = 0; i < names.length; i++) {
+          tls = tls || request.getAttribute(names[i]) !== null;
+        }
+        var port = Number(request.getLocalPort());
+        if (!tls && port > 0 && port < 65536) {
+          var found = { port: port, contextPath: String(request.getContextPath() || "") };
+          if (store !== null) {
+            store.set(LOCAL_ENGINE_HTTP_KEY, JSON.stringify(found));
+          }
+          return found;
+        }
+      }
+    } catch (_noRequest) {}
+    try {
+      var kept = store === null ? null : store.get(LOCAL_ENGINE_HTTP_KEY);
+      return kept === null || typeof kept === "undefined" ? null : JSON.parse(String(kept));
+    } catch (_noKeptConnector) {
+      return null;
+    }
+  }
+
+  // The route of an agent to the Convertigo MCP of this engine: {url, host, https} with url on the loopback address and
+  // host/https the address the endpoint named, which X-Convertigo-Request-Host and X-Convertigo-Https-State carry so the
+  // links the MCP builds (HttpUtils.originalRequestURL) stay the public ones. null keeps the endpoint as it is: a local
+  // Studio, an endpoint on the loopback address and port of this engine already, an endpoint that is not the Convertigo
+  // MCP of this engine's context.
+  function localMcpRoute(endpoint) {
+    var text = trim(endpoint);
+    if (!usesProtectedConvertigoMcp(text.replace(/[?#].*$/, ""), {}) || engineIsLocalStudio()) {
+      return null;
+    }
+    try {
+      var url = new URL(text);
+      var scheme = String(url.getProtocol()).toLowerCase();
+      var host = trim(url.getHost()).toLowerCase();
+      var local = localEngineHttp();
+      var path = String(url.getPath() || "");
+      if ((scheme !== "http" && scheme !== "https") || local === null || path.indexOf(local.contextPath + "/api/") !== 0) {
+        return null;
+      }
+      // the loopback address on this engine's own port is the route already; on another port it is a front of its own
+      // (a local proxy, a sidecar, a port Docker publishes), which can lead to another engine
+      var port = url.getPort() > 0 ? Number(url.getPort()) : (scheme === "https" ? 443 : 80);
+      if (["localhost", "127.0.0.1", "[::1]", "::1"].indexOf(host) >= 0 && (port === Number(local.port) || scheme === "https")) {
+        return null;
+      }
+      var rest = text.substring(text.indexOf(path, text.indexOf("//") + 2));
+      return {
+        url: "http://127.0.0.1:" + local.port + rest,
+        host: String(url.getHost()) + (url.getPort() > 0 ? ":" + url.getPort() : ""),
+        https: scheme === "https"
+      };
+    } catch (_keepEndpoint) {
+      return null;
+    }
+  }
+
+  function localMcpEndpoint(endpoint) {
+    var route = localMcpRoute(endpoint);
+    return route === null ? trim(endpoint) : route.url;
+  }
+
+  // The headers that keep the public address of the MCP when an agent calls it on the loopback address, as {name, value}.
+  function localMcpPublicHeaders(endpoint) {
+    var route = localMcpRoute(endpoint);
+    return route === null ? [] : [
+      { name: "X-Convertigo-Request-Host", value: route.host },
+      { name: "X-Convertigo-Https-State", value: route.https ? "on" : "off" }
+    ];
+  }
+
   function vibeMcpTransportEndpoint(endpoint, options) {
     // Vibe's MCP client requires standard text content alongside structuredContent.
     // The marker is added first so it reads right after jsonOnly, before the two
     // long opaque values.
     var url = endpointQueryParameter(
-      mcpTransportEndpoint(endpoint, false),
+      mcpTransportEndpoint(localMcpEndpoint(endpoint), false),
       VIBE_MCP_URL_OWNER_PARAMETER,
       "true"
     );
@@ -3975,6 +4080,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // The Flow MCP maps only `request` (FlowMcp url mapper): toolsRevision is inert server side, a cache key for Vibe.
   function vibeFlowMcpTransportEndpoint(endpoint, options) {
     var revision = flowMcpCatalogRevision(options);
+    endpoint = localMcpEndpoint(endpoint);
     return revision.length ? endpointQueryParameter(endpoint, "toolsRevision", revision) : trim(endpoint);
   }
 
@@ -4006,8 +4112,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // The X-Convertigo-* headers of a managed Vibe MCP server entry in config.toml, in the order the Bridge writes them.
-  function vibeConfigMcpHeaderLines(options) {
+  function vibeConfigMcpHeaderLines(options, mcpEndpoint) {
     var lines = [];
+    var publicHeaders = localMcpPublicHeaders(mcpEndpoint);
+    for (var publicIndex = 0; publicIndex < publicHeaders.length; publicIndex++) {
+      lines.push('"' + publicHeaders[publicIndex].name + '" = "' + tomlString(publicHeaders[publicIndex].value) + '"');
+    }
     var viewerDebugPort = intValue(options && options.viewerDebugPort, 0, 0, 65535);
     if (normalizeSkillProfile(options) === "nocode") {
       lines.push('"X-Convertigo-Agent-Profile" = "nocode"');
@@ -12953,7 +13063,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     ];
     if (!flowFacade && usesProtectedConvertigoMcp(mcpEndpoint, options)) {
       lines = lines.concat(authBlockLines);
-      var authHeaderLines = vibeConfigMcpHeaderLines(options);
+      var authHeaderLines = vibeConfigMcpHeaderLines(options, mcpEndpoint);
       if (authHeaderLines.length) {
         lines.push('[mcp_servers.auth.headers]');
         lines = lines.concat(authHeaderLines);
@@ -12976,7 +13086,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       );
       lines = lines.concat(authBlockLines);
       lines.push('[mcp_servers.auth.headers]');
-      lines = lines.concat(vibeConfigMcpHeaderLines(options));
+      lines = lines.concat(vibeConfigMcpHeaderLines(options, mcpEndpoint));
       lines.push('"X-Convertigo-Guidance-Version" = "' + tomlString(mcpProjectGuidanceVersion()) + '"', '');
     }
     var playwright = vibePlaywrightServer(options);
@@ -18169,6 +18279,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     var token = managedMcpBearerToken(options);
     var headers = token.length ? [{ name: "Authorization", value: "Bearer " + token }] : [];
     headers.push({ name: "X-Convertigo-No-Log", value: "true" });
+    Array.prototype.push.apply(headers, localMcpPublicHeaders(mcpEndpoint));
     return { url: vibeMcpTransportEndpoint(vibeLegacyMcpEndpoint(mcpEndpoint), options), headers: headers };
   }
 
@@ -19242,6 +19353,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         });
       }
     }
+    Array.prototype.push.apply(headers, localMcpPublicHeaders(mcpEndpoint));
     return {
       type: "http",
       name: "Convertigo",
