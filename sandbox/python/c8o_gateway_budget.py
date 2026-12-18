@@ -1,14 +1,15 @@
 # Copyright (c) 2001-2026 Convertigo SA.
 #
 # Imported by sitecustomize.py (C8O_GATEWAY_BUDGET_HOOK=1) in a vibe-acp that the Agent Bridge runs on the Convertigo
-# LLM gateway. LiteLLM refuses a request over a budget (key, team member, team) with HTTP 429 and the error type
-# budget_exceeded. Vibe's harness retries every 429 for up to api_retry_max_elapsed_time (300 s by default), and Vibe
-# 3.1 then reports it as "Rate limit exceeded" (ACP -31001) without the gateway's body: a user with no budget left
-# waited five minutes for an error that said nothing about the budget.
+# LLM gateway. LiteLLM refuses a request over a budget (key, team member, team) with the error type budget_exceeded:
+# HTTP 429 on 1.99.1, 422 from 1.104 on, so the refusal is read from the body, never from the status. Vibe's harness
+# retries every 429 for up to api_retry_max_elapsed_time (300 s by default), and Vibe 3.1 then reports it as "Rate limit
+# exceeded" (ACP -31001) without the gateway's body: a user with no budget left waited five minutes for an error that
+# said nothing about the budget. A 422 is not retried, but its error does not say budget either.
 #
 # The harness reads each failed provider call once (adapters/_provider_failure.read_provider_failure): its retry policy
 # and the error the user sees both come from that reading, through the module function _is_retryable. Here that
-# function answers False for a 429 whose body is a budget refusal, so the turn fails at once, and one line goes to
+# function answers False for a 4xx whose body is a budget refusal, so the turn fails at once, and one line goes to
 # stderr for the Agent Bridge: MARKER {"scope": "member"|"team"|"key"|"user"|"unknown"}. Neither the gateway's message
 # nor any id or key is printed. An RPM/TPM limit or an upstream 429 keeps Vibe's retries.
 import importlib.abc
@@ -29,9 +30,15 @@ def budget_refusal(text):
     return bool(_TYPED.search(text) or _WORDED.search(text))
 
 
+_TEAM_MEMBER = re.compile(r"(^|[^A-Za-z0-9_])team_member([^A-Za-z0-9_]|$)|\bTeam Member\b", re.IGNORECASE)
+
+
 def budget_scope(text):
     """The level a LiteLLM budget message names, the same reading as gatewayBudgetScope in the Agent Bridge."""
     text = text or ""
+    # the entity of a member budget refusal (LiteLLM 1.99.1 on: team_member), whatever field carries it
+    if _TEAM_MEMBER.search(text):
+        return "member"
     if re.search(r"\bUser=\S+\s+in\s+Team=", text):
         return "member"
     if re.search(r"\bEnd User=", text):
@@ -65,7 +72,9 @@ def patch(module):
         try:
             error = args[0] if args else kwargs.get("error")
             response = args[1] if len(args) > 1 else kwargs.get("response")
-            if response is not None and getattr(response, "status", None) == 429:
+            status = getattr(response, "status", None) if response is not None else None
+            # the type decides, not the status: 429 on LiteLLM 1.99.1, 422 from 1.104 on
+            if isinstance(status, int) and 400 <= status < 500:
                 text = ""
                 try:
                     text = (body_of(error) if callable(body_of) else None) or ""

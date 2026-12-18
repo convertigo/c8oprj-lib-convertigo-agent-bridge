@@ -947,6 +947,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       { model: name, messages: [{ role: "user", content: "ok" }], max_tokens: 1, stream: false, reasoning_effort: effort }, 20000);
     if (answer === null) { return "unknown"; }
     if (answer.status === 200) { return "yes"; }
+    // a used-up budget refuses every probe the same way: no further one (convertigoGatewayModelNames). Read before the
+    // 400/422 cases: LiteLLM answers a budget refusal with 422 from 1.104 on (429 before).
+    if (gatewayBudgetRefusalAnswer(answer) !== null) { return "budget"; }
     if ((answer.status === 400 || answer.status === 422) && /reasoning_effort|thinking_level/i.test(answer.text)) { return "no"; }
     // A server that refuses the parameter without naming it (another OpenAI-compatible server than LiteLLM: a strict
     // schema, a proxy in front of vLLM): the same request without reasoning_effort decides. Taken, the level is refused;
@@ -962,9 +965,14 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     // the provider behind the gateway does not give this model to the gateway's key (convertigoGatewayModelNames)
     if (gatewayModelRefusal(answer.text)) { return "refused"; }
-    // a used-up budget refuses every probe the same way: no further one (convertigoGatewayModelNames)
-    if (answer.status === 429 && gatewayBudgetError(answer.text) !== null) { return "budget"; }
     return "unknown";
+  }
+
+  // The budget error of a gateway answer, or null: a 4xx whose body is a LiteLLM budget refusal (429 on 1.99.1, 422 from
+  // 1.104 on; the type decides). An RPM/TPM limit or an upstream 429 is not one.
+  function gatewayBudgetRefusalAnswer(answer) {
+    if (!answer || !(Number(answer.status) >= 400 && Number(answer.status) < 500)) { return null; }
+    return gatewayBudgetError(answer.text);
   }
 
   // A request the gateway refuses before any model call when a budget is used up (else one output token): the budget
@@ -972,7 +980,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   function probeGatewayBudget(options, apiKey, model) {
     var answer = postGatewayChatCompletion(options, apiKey,
       { model: model, messages: [{ role: "user", content: "ok" }], max_tokens: 1, stream: false }, 8000);
-    return answer !== null && answer.status === 429 ? gatewayBudgetError(answer.text) : null;
+    return gatewayBudgetRefusalAnswer(answer);
   }
 
   function probeGatewayModelEfforts(options, apiKey, name) {
@@ -3036,8 +3044,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // ---- Gateway budget exhaustion (tigo-nocode-contract.md section 6) ----
-  // LiteLLM 1.99.1 refuses a request over a budget with HTTP 429, error type "budget_exceeded" (BudgetExceededError,
-  // turned into a ProxyException by auth_exception_handler.py). Its message names the level:
+  // LiteLLM refuses a request over a budget with the error type "budget_exceeded" (BudgetExceededError, turned into a
+  // ProxyException by auth_exception_handler.py): HTTP 429 on 1.99.1, 422 from 1.104 on. The type decides, never the
+  // status. A member budget refusal carries the entity team_member (scope member, whatever field or message holds it).
+  // Its message names the level:
   //   "Budget has been exceeded! Key=<descriptor> Current cost: X, Max budget: Y"            key
   //   "ExceededBudget: Key over <duration> budget. Spend=..., Limit=..."                       key
   //   "Budget has been exceeded! User=<id> in Team=<id> Current cost: X, Max budget: Y"      member
@@ -3078,6 +3088,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   function gatewayBudgetScope(text) {
+    if (/(^|[^A-Za-z0-9_])team_member([^A-Za-z0-9_]|$)|\bTeam Member\b/i.test(text)) { return "member"; }
     if (/\bUser=\S+\s+in\s+Team=/.test(text)) { return "member"; }
     if (/\bEnd User=/.test(text)) { return "user"; }
     if (/\bKey=|\bKey over\b/.test(text)) { return "key"; }
@@ -3133,8 +3144,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // Vibe 3.1 reports any 429 as "Rate limit exceeded" (ACP -31001), the gateway's body dropped: the runtime's budget
-  // hook (sandbox/python/c8o_gateway_budget.py) prints GATEWAY_BUDGET_MARKER {"scope": ...} on stderr when the 429 it
-  // reads is a budget refusal, and gives up instead of retrying. The Bridge keeps it for the error of the turn.
+  // hook (sandbox/python/c8o_gateway_budget.py) prints GATEWAY_BUDGET_MARKER {"scope": ...} on stderr when the 4xx it
+  // reads is a budget refusal (by its type), and gives up instead of retrying. The Bridge keeps it for the error of the turn.
   var GATEWAY_BUDGET_MARKER = "C8O_GATEWAY_BUDGET_EXCEEDED";
 
   function noteGatewayBudgetMarker(entry, line) {
@@ -3166,7 +3177,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return;
     }
     var code = error && typeof error === "object" ? Number(error.code) : 0;
-    if (code !== -31001 && !/rate limit|429/i.test(gatewayErrorTexts(error, 0, []).join(" "))) {
+    // -31001: Vibe's 429 (LiteLLM 1.99.1); a 422 (LiteLLM 1.104 on) is not retried and comes as another error
+    if (code !== -31001 && !/rate limit|429|422|budget/i.test(gatewayErrorTexts(error, 0, []).join(" "))) {
       return;
     }
     var deadline = now() + GATEWAY_BUDGET_MARKER_WAIT_MS;

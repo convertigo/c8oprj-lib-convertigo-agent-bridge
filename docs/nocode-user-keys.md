@@ -98,20 +98,25 @@ Bridge
 
 ## Budget exhaustion
 
-- `gatewayBudgetError` reads LiteLLM 1.99.1's refusal: HTTP 429, type `budget_exceeded`, and messages naming
-  `Key=`, `User=… in Team=`, `Team=`, `ExceededBudget: User=` / `End User=`. It returns
+- `gatewayBudgetError` reads LiteLLM's refusal by its type, `budget_exceeded`, never by its status (HTTP 429 on 1.99.1,
+  422 from 1.104 on). The scope comes from the entity `team_member` (member), whatever field or message carries it, and
+  from messages naming `Key=`, `User=… in Team=`, `Team=`, `ExceededBudget: User=` / `End User=`. It returns
   `{code: "budget_exceeded", scope: member|team|key|user|unknown, retryable: false}`.
-  An RPM/TPM limit ("Rate limit exceeded for …") or an upstream 429 is not a budget.
+  An RPM/TPM limit ("Rate limit exceeded for …"), an upstream 429 or a 422 that is not a budget (a refused parameter)
+  is not a budget. The gateway probes (`probeGatewayModelEffort`, `probeGatewayBudget`) read a budget refusal in any
+  4xx answer, before the 400/422 of a refused parameter.
 - `pushEvent` normalizes every `turn/error`, `acp/response_error`, `error` and `turn/failed` event, and redacts
   `stderr` lines. Only the code, scope, `retryable`, the request id and provider, and a neutral message remain. The
   gateway message and any entity id are dropped.
 - **Vibe** retries every 429 for up to `api_retry_max_elapsed_time` (300 s by default). Vibe 3.1 then reports any 429
   as ACP `-31001 "Rate limit exceeded"` without the body. `sandbox/python/c8o_gateway_budget.py` (loaded by
   `sitecustomize.py` when `C8O_GATEWAY_BUDGET_HOOK=1`, every Vibe on the gateway) patches the harness's
-  `_provider_failure._is_retryable`. A budget 429 is then not retried, and one marker line goes to stderr:
+  `_provider_failure._is_retryable`. A budget refusal (a 4xx whose body is one: 429 or 422) is then not retried, and
+  one marker line goes to stderr:
   `C8O_GATEWAY_BUDGET_EXCEEDED {"scope": …}`. The Bridge turns it into the error of the turn (`noteGatewayBudgetMarker`;
-  `awaitGatewayBudgetMarker` covers the race between the stdout and stderr readers). Checked against the installed
-  mistral-vibe 3.1.0 (`VIBE_TEST_PYTHON` test).
+  `awaitGatewayBudgetMarker` covers the race between the stdout and stderr readers, for a -31001 and for an error that
+  names a 422 or a budget). Vibe does not retry a 422, but its error says nothing of the budget: the marker does.
+  Checked against the installed mistral-vibe 3.1.0 and 3.2.2 (`VIBE_TEST_PYTHON` test).
 - **Claude Code** retries every 429 on its status alone. Its first `api_retry` 429 of a turn, on a gateway model, asks
   the gateway once (`probeGatewayBudget`, one request that a used-up budget refuses before any model call). A budget
   error then ends the turn and interrupts Claude Code. A rate limit keeps its retries.

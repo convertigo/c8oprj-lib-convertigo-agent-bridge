@@ -1280,10 +1280,11 @@ Printed `todo({...})` calls are recognized too. After bounded nudges fail, the t
   (`userGatewayKeyIsolationRefusal`, also checked when a process is reused). Every other agent answers
   `agent_isolation_unavailable`. `sandboxed-shell` is capped to `files` there (`engineNoCodeToolInfo`).
   `sandbox/c8o-agent-isolation-test.sh` (T1) checks the isolation on Linux, and the helper's CI runs it.
-- `gatewayBudgetError` / `pushEvent`: a LiteLLM budget refusal (HTTP 429 `budget_exceeded`) is
+- `gatewayBudgetError` / `pushEvent`: a LiteLLM budget refusal (type `budget_exceeded`, HTTP 429 on 1.99.1, 422 from
+  1.104 on: the type decides, never the status; entity `team_member` = scope member) is
   `{code: "budget_exceeded", scope, retryable: false}` on every error event, without the gateway message or ids.
-  RPM/TPM and upstream 429s keep their handling.
-- Vibe on the gateway loads `sandbox/python/c8o_gateway_budget.py` (`C8O_GATEWAY_BUDGET_HOOK=1`). A budget 429 is
+  RPM/TPM and upstream 429s, and a 422 that is not a budget, keep their handling.
+- Vibe on the gateway loads `sandbox/python/c8o_gateway_budget.py` (`C8O_GATEWAY_BUDGET_HOOK=1`). A budget 4xx is
   then not retried, and the hook prints `C8O_GATEWAY_BUDGET_EXCEEDED {"scope": …}` on stderr. Claude Code on a gateway
   model asks the gateway once at its first 429 retry. A Codex `error` with `willRetry` does not end the turn. The
   gateway probes (model list, efforts, budget) use the engine's HTTP client and proxy (`postGatewayChatCompletion`).

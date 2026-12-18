@@ -1,5 +1,5 @@
-// A used-up Tigo budget (tigo-nocode-contract.md section 6). LiteLLM 1.99.1 refuses the request with HTTP 429 and the
-// error type budget_exceeded; the Bridge is the first trusted component that sees it and turns it into
+// A used-up Tigo budget (tigo-nocode-contract.md section 6). LiteLLM refuses the request with the error type
+// budget_exceeded (HTTP 429 on 1.99.1, 422 from 1.104 on: the type decides, not the status); the Bridge is the first trusted component that sees it and turns it into
 // {code: "budget_exceeded", scope, retryable: false}, without the gateway's message or any entity id, on every runtime
 // and Bridge event. An RPM/TPM limit or an upstream 429 keeps its own retryable handling.
 // node --test tests/gateway_budget_exceeded.test.js
@@ -53,6 +53,17 @@ const NOT_BUDGETS = {
   claude: "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit\"}}",
   vibe: JSON.stringify({ code: -31001, message: "Rate limit exceeded for convertigo (model: glm-5-3).", data: { provider: "convertigo", model: "glm-5-3" } })
 };
+
+// LiteLLM 1.104 on answers a budget refusal with HTTP 422, and a member budget refusal carries the entity team_member
+// (tigo-nocode-contract.md section 3): the type and the entity decide, never the status.
+const body422 = (message, extra = {}) => JSON.stringify({ error: Object.assign({ message, type: "budget_exceeded", param: null, code: "422" }, extra) });
+const ENTITY_BUDGETS = {
+  member_entity_422: body422("Budget has been exceeded! Current cost: 4.2, Max budget: 4.0", { entity: "team_member" }),
+  member_entity_param: JSON.stringify({ error: { message: "Budget has been exceeded! Current cost: 4.2, Max budget: 4.0", type: "budget_exceeded", param: "team_member", code: "429" } }),
+  team_422: body422("Budget has been exceeded! Team=team-acme Current cost: 101.0, Max budget: 100.0")
+};
+const ENTITY_SCOPES = { member_entity_422: "member", member_entity_param: "member", team_422: "team" };
+const NOT_BUDGET_422 = JSON.stringify({ error: { message: "reasoning_effort is not supported for this model", type: "invalid_request_error", param: null, code: "422" } });
 
 function fakeEntry(fields = {}) {
   const events = [];
@@ -284,11 +295,36 @@ test("the budget and effort probes go through the engine's HTTP client and its p
   assert.doesNotMatch(source, /new URL\(convertigoGatewayUrl/, "no gateway call through a direct URL connection");
 });
 
+test("the type decides, not the status: a 422 budget refusal and the team_member entity are budgets, a plain 422 is not", () => {
+  for (const [name, text] of Object.entries(ENTITY_BUDGETS)) {
+    assert.deepEqual({ ...sandbox.gatewayBudgetError(text) }, { code: "budget_exceeded", scope: ENTITY_SCOPES[name], retryable: false }, name);
+  }
+  assert.equal(sandbox.gatewayBudgetError(NOT_BUDGET_422), null);
+  const post = sandbox.postGatewayChatCompletion;
+  const asked = [];
+  try {
+    let answer = { status: 422, text: ENTITY_BUDGETS.member_entity_422 };
+    sandbox.postGatewayChatCompletion = (_options, _key, payload) => { asked.push(payload.reasoning_effort ? "effort" : "plain"); return answer; };
+    assert.equal(sandbox.probeGatewayModelEffort({}, "sk-x", "glm-5-3", "low", {}), "budget", "a 422 budget stops the effort probes");
+    assert.deepEqual(asked, ["effort"], "read before the 422 of a refused parameter: no second request");
+    assert.equal(sandbox.probeGatewayBudget({}, "sk-x", "glm-5-3").scope, "member", "the Claude Code budget probe");
+    answer = { status: 429, text: NOT_BUDGETS.rpm };
+    assert.equal(sandbox.probeGatewayBudget({}, "sk-x", "glm-5-3"), null, "an RPM limit stays a rate limit");
+    assert.equal(sandbox.probeGatewayModelEffort({}, "sk-x", "glm-5-3", "low", {}), "unknown");
+    answer = { status: 422, text: NOT_BUDGET_422 };
+    assert.equal(sandbox.probeGatewayBudget({}, "sk-x", "glm-5-3"), null, "a refused parameter is not a budget");
+    answer = { status: 502, text: ENTITY_BUDGETS.team_422 };
+    assert.equal(sandbox.probeGatewayBudget({}, "sk-x", "glm-5-3"), null, "a gateway error page is not the gateway's refusal");
+  } finally {
+    sandbox.postGatewayChatCompletion = post;
+  }
+});
+
 // The Python side reads the same bodies the same way (sandbox/python/c8o_gateway_budget.py).
 const python = ["python3", "python"].find((name) => spawnSync(name, ["--version"]).status === 0);
 
 test("the Vibe budget hook reads LiteLLM's bodies as the Bridge does", { skip: python ? false : "no Python" }, () => {
-  const fixtures = Object.assign({}, BUDGETS, NOT_BUDGETS);
+  const fixtures = Object.assign({}, BUDGETS, NOT_BUDGETS, ENTITY_BUDGETS, { not_budget_422: NOT_BUDGET_422 });
   const script = "import json,sys\nsys.path.insert(0, sys.argv[1])\nimport c8o_gateway_budget as b\n" +
     "data=json.loads(sys.stdin.read())\nprint(json.dumps({k: (b.budget_scope(v) if b.budget_refusal(v) else None) for k, v in data.items()}))";
   const run = spawnSync(python, ["-I", "-c", script, path.join(root, "sandbox/python")], { input: JSON.stringify(fixtures), encoding: "utf8" });
@@ -298,6 +334,39 @@ test("the Vibe budget hook reads LiteLLM's bodies as the Bridge does", { skip: p
     const bridge = sandbox.gatewayBudgetError(text);
     assert.equal(read[name], bridge ? bridge.scope : null, name);
   }
+});
+
+test("the Vibe budget hook gives up on a budget refusal whatever its 4xx status, and leaves every other failure to Vibe", { skip: python ? false : "no Python" }, () => {
+  // a stand-in for Vibe's _provider_failure: its own policy retries 429 and 5xx
+  const script = [
+    "import json, sys, types",
+    "sys.path.insert(0, sys.argv[1])",
+    "import c8o_gateway_budget as b",
+    "class Err(Exception):",
+    "    def __init__(self, body): self.body = body",
+    "class Resp:",
+    "    def __init__(self, status): self.status = status",
+    "m = types.ModuleType('pf')",
+    "m._is_retryable = lambda error, response: response is not None and (response.status == 429 or response.status >= 500)",
+    "m._response_body = lambda error: error.body",
+    "assert b.patch(m)",
+    "f = json.loads(sys.stdin.read())",
+    "print(json.dumps({",
+    "  'budget429': m._is_retryable(Err(f['member']), Resp(429)),",
+    "  'budget422': m._is_retryable(Err(f['member_entity_422']), Resp(422)),",
+    "  'rpm429': m._is_retryable(Err(f['rpm']), Resp(429)),",
+    "  'plain422': m._is_retryable(Err(f['not_budget_422']), Resp(422)),",
+    "  'budget502': m._is_retryable(Err(f['team_422']), Resp(502)),",
+    "  'transport': m._is_retryable(Err(''), None)}))"
+  ].join("\n");
+  const fixtures = { member: BUDGETS.member, member_entity_422: ENTITY_BUDGETS.member_entity_422, rpm: NOT_BUDGETS.rpm,
+    not_budget_422: NOT_BUDGET_422, team_422: ENTITY_BUDGETS.team_422 };
+  const run = spawnSync(python, ["-I", "-c", script, path.join(root, "sandbox/python")], { input: JSON.stringify(fixtures), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { budget429: false, budget422: false, rpm429: true, plain422: false, budget502: true, transport: false });
+  const markers = run.stderr.trim().split("\n");
+  assert.deepEqual(markers, ['C8O_GATEWAY_BUDGET_EXCEEDED {"scope": "member"}', 'C8O_GATEWAY_BUDGET_EXCEEDED {"scope": "member"}'],
+    "one marker per budget refusal, none for the others, no id and no message");
 });
 
 const vibePython = process.env.VIBE_TEST_PYTHON;
@@ -322,13 +391,15 @@ test("Vibe's own retry loop gives up at once on a budget refusal and keeps retry
     "        pass",
     "asyncio.run(main())",
     "print(json.dumps({'budget': pf.read_provider_failure(err(429, fixtures['member'])).retryable,",
+    "  'budget422': pf.read_provider_failure(err(422, fixtures['member422'])).retryable,",
     "  'rpm': pf.read_provider_failure(err(429, fixtures['rpm'])).retryable, 'attempts': calls['n']}))"
   ].join("\n");
   const env = Object.assign({}, process.env, { C8O_GATEWAY_BUDGET_HOOK: "1", C8O_SANDBOX_MOVES: "0", PYTHONPATH: path.join(root, "sandbox/python") });
-  const run = spawnSync(vibePython, ["-c", script], { input: JSON.stringify({ member: BUDGETS.member, rpm: NOT_BUDGETS.rpm }) + "\n", encoding: "utf8", env });
+  const run = spawnSync(vibePython, ["-c", script], { input: JSON.stringify({ member: BUDGETS.member, member422: ENTITY_BUDGETS.member_entity_422, rpm: NOT_BUDGETS.rpm }) + "\n", encoding: "utf8", env });
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout.trim().split("\n").pop()), { budget: false, rpm: true, attempts: 1 });
+  assert.deepEqual(JSON.parse(run.stdout.trim().split("\n").pop()), { budget: false, budget422: false, rpm: true, attempts: 1 });
   assert.match(run.stderr, /^C8O_GATEWAY_BUDGET_EXCEEDED \{"scope": "member"\}$/m);
+  assert.equal((run.stderr.match(/^C8O_GATEWAY_BUDGET_EXCEEDED /gm) || []).length, 3, "the 429 and the 422 budget refusals are announced, the RPM limit is not");
   assert.doesNotMatch(run.stderr, /lu-7f3a|team-acme|Budget has been exceeded/, "the marker carries no id and no message");
 });
 
