@@ -1326,15 +1326,20 @@
     if (!alive && !authenticated) {
       error = timedOut ? "Claude browser sign-in timed out." : (trim(output).length ? trim(output) : ("Claude sign-in exited with code " + exitCode));
     }
+    // From a container the browser callback cannot arrive: the page to open is the one that shows a code to paste.
+    var container = agentLoginMode() !== "local";
+    var manualUrl = loginProcessUrl(output);
     return {
       ok: alive || authenticated,
       status: alive ? "waiting_for_login" : (authenticated ? "authenticated" : "error"),
       running: alive,
       authenticated: authenticated,
       home: entry.home,
-      verificationUrl: claudeLoginCapturedUrl(entry),
-      manualUrl: loginProcessUrl(output),
-      message: alive ? "Waiting for Claude browser authentication." : (authenticated ? "Claude authentication completed." : "Claude authentication did not complete."),
+      loginMode: container ? "code" : "browser",
+      codeRequired: alive && container,
+      verificationUrl: container ? manualUrl : claudeLoginCapturedUrl(entry),
+      manualUrl: manualUrl,
+      message: alive ? (container ? "Sign in on the Claude page, then paste the code it shows." : "Waiting for Claude browser authentication.") : (authenticated ? "Claude authentication completed." : "Claude authentication did not complete."),
       error: error,
       exitCode: exitCode,
       startedAt: Number(entry.startedAt || 0),
@@ -1434,6 +1439,30 @@
     };
     registry.put(key, entry);
     return publicClaudeLogin(entry, loginOptions);
+  };
+
+  // The code the Claude sign-in page shows, pasted by the user: the login process reads it on its standard input.
+  C8O.agentBridge.claudeLoginCode = function (options) {
+    var loginOptions = claudeLoginOptions(options);
+    var runtime = claudeLoginRuntime(loginOptions);
+    if (!runtime.ok) {
+      return { ok: false, status: "missing", error: runtime.error, timestamp: now() };
+    }
+    var entry = providerLoginRegistry().get(claudeLoginKey(runtime.setup.claudeHome));
+    if (entry === null || typeof entry === "undefined" || !processAlive(entry.process)) {
+      return { ok: false, status: "login_required", error: "No Claude sign-in is waiting for a code: start the sign-in again.", timestamp: now() };
+    }
+    // The page shows code#state: anything else is refused before the CLI, which would wait without a word.
+    var code = trim((options && options.loginCode) || requestParameter("loginCode"));
+    if (!/^[^#\s]+#[^#\s]+$/.test(code)) {
+      return { ok: false, status: "waiting_for_login", codeRequired: true, error: "Paste the whole code the Claude page shows.", timestamp: now() };
+    }
+    var writeError = writeLoginCode(entry, code);
+    if (writeError.length) {
+      return { ok: false, status: processAlive(entry.process) ? "waiting_for_login" : "login_required", error: writeError, timestamp: now() };
+    }
+    try { entry.process.waitFor(20, Packages.java.util.concurrent.TimeUnit.SECONDS); } catch (_ignoreClaudeCodeWait) {}
+    return C8O.agentBridge.claudeLoginStatus(options);
   };
 
   // Managed home -----------------------------------------------------------
@@ -1961,6 +1990,9 @@
 
   C8O.agentBridge.claudeSetup = function (options) {
     options = optionsWithRequestFallbacks(options || {});
+    if (trim(options.loginCode || requestParameter("loginCode")).length) {
+      return C8O.agentBridge.claudeLoginCode(options);
+    }
     if (boolValue(options.loginStatus || options.claudeLoginStatus, false)) {
       return C8O.agentBridge.claudeLoginStatus(options);
     }
