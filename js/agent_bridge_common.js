@@ -10958,6 +10958,32 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return provider;
   }
 
+  // The catalog of a settings read that cannot start Vibe: per-user Tigo keys, and no key of the user's in the request
+  // (a settings read carries one only after the user's first real start). The probe would be refused
+  // (userGatewayKeyRefusal), and a user with no Vibe home yet (no config.toml: catalogLoaded false) would never get a
+  // ready provider, so never reach the start that brings the key and writes the home. The gateway offer every user shares
+  // (the /models list) is the catalog. It is not kept in the settings cache (modelCatalogRefreshRequired): a later read
+  // with the key probes as before. Null when there is no offer to show: the caller probes as before.
+  function gatewayOfferCatalogWithoutUserKey(provider) {
+    if (!provider || normalizeProvider(provider.id) !== "convertigo" || !provider.gateway || !provider.gateway.models || !provider.gateway.models.length) {
+      return null;
+    }
+    var offered = applyGatewayOfferToProvider(provider);
+    if (!offered || !offered.models || !offered.models.length) {
+      return null;
+    }
+    offered.catalogLoaded = true;
+    offered.source = offered.source || {};
+    offered.source.type = "gateway";
+    offered.source.ok = true;
+    offered.source.error = "";
+    offered.source.settingsCached = false;
+    offered.source.settingsCachedAt = 0;
+    offered.source.modelCatalogRefreshRequired = true;
+    delete offered.source.discoveryError;
+    return offered;
+  }
+
   // Last guard on the way out, for every provider and every backend: an agent always needs
   // thinking, so no model ever offers a level that turns it off. It also repairs a catalog
   // restored from the persistent cache, which may have been written before this rule existed.

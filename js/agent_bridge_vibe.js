@@ -1291,6 +1291,15 @@
   C8O.agentBridge.discoverVibeSettings = function (options, provider) {
     options = options || {};
     provider = provider || {};
+    // Per-user Tigo keys and no key of the user's in this read: the probe (a Vibe start) would be refused, so the gateway
+    // offer is the catalog (gatewayOfferCatalogWithoutUserKey). A new user without a Vibe home reaches the first start.
+    if (typeof userGatewayKeyRefusal === "function" && typeof gatewayOfferCatalogWithoutUserKey === "function"
+        && userGatewayKeyRefusal(options, "vibe") !== null) {
+      var offerCatalog = gatewayOfferCatalogWithoutUserKey(provider);
+      if (offerCatalog !== null) {
+        return offerCatalog;
+      }
+    }
     var setup = provider.setup || {};
     var handle = makeHandle("vibe-settings");
     var started = null;
