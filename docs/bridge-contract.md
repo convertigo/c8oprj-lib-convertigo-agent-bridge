@@ -476,8 +476,17 @@ HTTP d'un serveur local (le MCP Convertigo) et les lignes `stderr`.
 Un agent qui repete un appel en echec n'etait arrete par rien (150
 `browser_evaluate` en 5 min sur la meme erreur). Chaque `tool/update` en echec
 (Vibe, Codex, l'autre runtime de la passerelle) est compare aux autres du tour :
-meme outil, meme commande, meme erreur une fois les nombres masques. Ne comptent
-pas : `mcpLost: true`, un echec `retryable`.
+meme outil, meme erreur une fois les nombres masques, sans reussite de cet outil
+entre les deux. Une reussite de l'outil remet ses comptes a zero et leve sa note
+(un long tour dont les editions reussissent pour la plupart n'est pas une
+boucle). Quand l'erreur ne dit rien de l'appel (code de sortie, `The provided
+tool call failed`, rien trouve) ou que l'outil execute du code ou une commande
+(`run_typescript`, un shell, une recherche), les arguments de l'appel entrent
+dans la cle : des appels differents qui echouent pareil ne sont pas une boucle.
+Vibe les donne avec son `tool_call` (`rawInput`), l'autre runtime avec l'appel,
+Codex dans l'item (`command`, `arguments`) ; un runtime qui n'en donne pas est
+compte sur son erreur seule. Ne comptent pas : `mcpLost: true`, un echec
+`retryable`.
 
 - au 4e echec identique : `warning` `tool_loop_noted` (`phase: "turn/loop"`,
   `tool`, `count`, `error` coupee a 300 caracteres), `progress/message` de code
@@ -487,6 +496,8 @@ pas : `mcpLost: true`, un echec `retryable`.
   l'outil, l'erreur, changer l'appel ou dire a l'utilisateur ce qui bloque ;
 - ensuite, le meme echec encore (ou un autre outil qui atteint 4) : `warning`
   `tool_loop_stopped` et le tour finit (`turn/end` ou `turn/error` du runtime) ;
+  une note levee par une reussite peut revenir, deux fois par message au plus,
+  puis la boucle suivante arrete le tour ;
 - un Stop de l'utilisateur entre les deux finit le tour : pas de note.
 
 ### Tour deja en cours (Vibe)

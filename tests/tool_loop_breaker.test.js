@@ -3,6 +3,8 @@
 // failure of a tool in a turn (numbers masked), the Bridge stops the agent's step and, in the same turn of the user,
 // sends it a note: the tool, the error, change the call or tell the user. Once noted, the next identical failure stops
 // the turn for good. A lost Convertigo MCP (mcpLost) and a retryable failure are handled elsewhere and do not count.
+// A success of the tool resets its counts and lifts its note: a long turn whose edits mostly succeed is no loop. When the
+// error says nothing of the call, or the tool runs code or a command, the call's arguments are part of the key.
 // node --test tests/tool_loop_breaker.test.js
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -60,9 +62,9 @@ const sent = (entry) => entry._written.map((line) => JSON.parse(line));
 
 const update = (body) => JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: body } });
 let seq = 0;
-function vibeCall(title, ok, message) {
+function vibeCall(title, ok, message, rawInput) {
   const id = "call-" + (++seq);
-  const start = update({ toolCallId: id, title, kind: "other", status: "in_progress", rawInput: {}, sessionUpdate: "tool_call" });
+  const start = update({ toolCallId: id, title, kind: "other", status: "in_progress", rawInput: rawInput || {}, sessionUpdate: "tool_call" });
   const end = ok
     ? update({ toolCallId: id, kind: "other", status: "completed", content: [{ type: "content", content: { type: "text", text: "ok" } }], sessionUpdate: "tool_call_update" })
     : update({ toolCallId: id, kind: "other", status: "failed", content: [{ type: "content", content: { type: "text", text: message } }],
@@ -177,4 +179,76 @@ test("the failure of each provider is read the same way", () => {
   const codex = sandbox.toolLoopFailureOf({ status: "completed", item: { type: "mcpToolCall", tool: "project-lint", status: "failed", error: { message: "boom" } } });
   assert.deepEqual([codex.tool, codex.error], ["project-lint", "boom"]);
   assert.equal(sandbox.toolLoopFailureOf({ status: "completed", toolName: "x" }), null);
+});
+
+// A success resets, arguments tell different calls apart ------------------------------------------------------------
+
+test("a long turn whose edits mostly succeed is no loop (a recorded turn, made synthetic: 25 of 31 edits succeeded between the failures)", () => {
+  const entry = vibeTurn();
+  const lines = fs.readFileSync(path.join(root, "tests/fixtures/vibe-3.2-edits-interleaved-failures.ndjson"), "utf8").split("\n").filter(Boolean);
+  play(entry, lines);
+  const updates = types(entry, "tool/update");
+  assert.equal(updates.filter((event) => event.data.status === "failed").length, 6);
+  assert.equal(updates.length, 31 + 11 + 6, "edits, reads, Convertigo calls");
+  assert.deepEqual(reasons(entry).filter((r) => /^tool_loop/.test(r)), []);
+  assert.equal(sent(entry).filter((m) => m.method === "session/cancel").length, 0);
+});
+
+test("the same failing call in a row is still stopped, with successes of other tools in between", () => {
+  const entry = vibeTurn();
+  const evaluate = () => vibeCall("mcp_playwright.browser_evaluate", false, "SyntaxError: '#card:has(>.x' is not a valid selector",
+    { function: "() => document.querySelector('#card:has(>.x').textContent" });
+  for (let i = 0; i < 4; i++) {
+    play(entry, [...evaluate(), ...vibeCall("mcp_playwright.browser_snapshot", true)]);
+  }
+  assert.deepEqual(reasons(entry), ["tool_loop_noted"]);
+  play(entry, [answer(7, "cancelled")]);
+  play(entry, evaluate());
+  assert.deepEqual(reasons(entry), ["tool_loop_noted", "tool_loop_stopped"]);
+});
+
+test("a success of the tool lifts its note; after two notes the next loop stops the turn", () => {
+  const entry = vibeTurn();
+  const fail = () => vibeCall("mcp_Convertigo.project_js_set", false, "TypeError: cannot read property 'x' of undefined");
+  const ok = () => vibeCall("mcp_Convertigo.project_js_set", true);
+  play(entry, [1, 2, 3].flatMap(fail));
+  play(entry, ok());
+  play(entry, [1, 2, 3].flatMap(fail));
+  assert.deepEqual(reasons(entry).filter((r) => /^tool_loop/.test(r)), [], "the success reset the count");
+  play(entry, fail());
+  assert.deepEqual(reasons(entry), ["tool_loop_noted"]);
+  play(entry, [answer(7, "cancelled")]);
+  play(entry, [...ok(), ...[1, 2, 3, 4].flatMap(fail)]);
+  assert.deepEqual(reasons(entry), ["tool_loop_noted", "tool_loop_noted"], "the success lifted the first note");
+  const second = sent(entry).filter((m) => m.method === "session/prompt").pop();
+  play(entry, [answer(Number(second.id), "cancelled")]);
+  play(entry, [...ok(), ...[1, 2, 3, 4].flatMap(fail)]);
+  assert.deepEqual(reasons(entry), ["tool_loop_noted", "tool_loop_noted", "tool_loop_stopped"]);
+});
+
+test("an error that says nothing of the call: different calls are no loop, the same call is", () => {
+  const entry = vibeTurn();
+  ["grep -n save js/app.js", "grep -n load js/app.js", "grep -rn Order src", "ls missing", "cat nope", "test -f a"].forEach((command) =>
+    play(entry, vibeCall("bash", false, "Command failed with exit code 1", { command })));
+  ["a", "b", "c", "d", "e"].forEach((name) =>
+    play(entry, vibeCall("mcp_Convertigo.requestable_execute", false, "The provided tool call failed", { sequence: name })));
+  ["return 1", "return 2", "return 3", "return 4"].forEach((code) =>
+    play(entry, vibeCall("run_typescript", false, "TypeError: x is not a function", { code })));
+  assert.deepEqual(reasons(entry).filter((r) => /^tool_loop/.test(r)), []);
+  for (let i = 0; i < 4; i++) {
+    play(entry, vibeCall("bash", false, "Command failed with exit code 1", { command: "npm run build" }));
+  }
+  assert.deepEqual(reasons(entry), ["tool_loop_noted"]);
+});
+
+test("the other runtimes give the arguments too: the call's input, the command, the MCP arguments", () => {
+  const claude = sandbox.toolLoopFailureOf({ status: "failed", toolName: "Bash", input: { command: "npm test" }, detail: "Exit code 1" });
+  const claudeOther = sandbox.toolLoopFailureOf({ status: "failed", toolName: "Bash", input: { command: "npm run lint" }, detail: "Exit code 1" });
+  assert.notEqual(claude.key, claudeOther.key);
+  const codex = (args) => sandbox.toolLoopFailureOf({ status: "failed", item: { type: "mcpToolCall", tool: "requestable-execute", status: "failed", arguments: args, error: { message: "The provided tool call failed" } } });
+  assert.notEqual(codex({ sequence: "a" }).key, codex({ sequence: "b" }).key);
+  assert.equal(codex({ sequence: "a" }).key, codex({ sequence: "a" }).key);
+  // a specific error keeps counting whatever the arguments, until a success of the tool
+  const specific = (selector) => sandbox.toolLoopFailureOf({ status: "failed", toolName: "browser_click", input: { selector }, detail: "Timeout 5000ms exceeded" });
+  assert.equal(specific("#a").key, specific("#b").key);
 });

@@ -16469,7 +16469,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     entry.lastAccess = now();
     if (event.type === "tool/update" && entry.turnActive === true) {
       try {
-        noteToolLoopFailure(entry, event.data);
+        noteToolLoopUpdate(entry, event.data);
       } catch (_ignoreToolLoop) {}
     }
     return event;
@@ -16479,15 +16479,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   //
   // 27/11 (feedback group d4c5d9cd): 150 browser_evaluate calls in 5 minutes all failed on the same invalid CSS selector.
   // Nothing in the stack stops an agent that repeats a failing call: the MCP guards its guessed names, the Bridge a lost
-  // Convertigo MCP under Vibe. Every provider reports its tool calls as tool/update events; a failure is identical to an
-  // earlier one of the turn when the tool and its error, numbers masked, are the same. At the TOOL_LOOP_NOTE_AT-th, the
-  // Bridge cancels the agent's turn and, in the same turn of the user, sends the agent a note: the tool, the error, do not
-  // call it again the same way, change the approach or tell the user. Once noted, the next identical failure (or a second
-  // tool that reaches the count) stops the turn for good, with a warning that says why. A user's Stop in between ends the
-  // turn as usual. A failure already handled elsewhere (a lost Convertigo MCP, mcpLost on the event) or that the runtime
-  // calls retryable (the MCP being redeployed) does not count.
+  // Convertigo MCP under Vibe. Every provider reports its tool calls as tool/update events. A failure repeats an earlier
+  // one when the tool and its error, numbers masked, are the same, with no success of that tool in between: a success
+  // resets the tool's counts and lifts its note (a long turn whose edits mostly succeed, a few with "old_string not
+  // found", is no loop). When the error says nothing of the call (an exit code, "The provided tool call failed", nothing
+  // found, the error of a program) or the tool runs code or a command (run_typescript, a shell, a search), the call's
+  // arguments are part of the key too: different calls failing alike are no loop. Vibe gives them with its tool_call
+  // (rawInput, kept by toolCallId), the stream-json runtime with the call, Codex in its item (command, arguments); a
+  // runtime that gives none is counted by its error alone. At the TOOL_LOOP_NOTE_AT-th, the Bridge cancels the agent's
+  // step and, in the same turn of the user, sends it a note: the tool, the error, change the approach or tell the user.
+  // Once noted, the next identical failure (or another tool that reaches the count) stops the turn for good, with a
+  // warning that says why; after TOOL_LOOP_NOTES_MAX notes lifted by successes, the next loop stops it too. A user's Stop
+  // in between ends the turn as usual. A failure already handled elsewhere (a lost Convertigo MCP, mcpLost on the event)
+  // or that the runtime calls retryable (the MCP being redeployed) does not count.
   var TOOL_LOOP_NOTE_AT = 4;
+  var TOOL_LOOP_NOTES_MAX = 2;
   var TOOL_LOOP_ERROR_MAX = 300;
+  var TOOL_LOOP_ARGS_MAX = 4000;
+  // Tools whose failure depends on what they are given: code, a command, a search.
+  var TOOL_LOOP_ARGUMENT_TOOLS = /^(?:run_typescript|bash|git_bash|powershell|shell|exec|exec_command|grep|glob|search|searching|search_tool_functions|find|task)$/i;
+  // Errors that say nothing of the call.
+  var TOOL_LOOP_GENERIC_ERROR = /^(?:[a-z_]+: )?(?:the provided tool call failed\.?|tool_failed|error|failed|command failed)?$|exit(?:ed)?(?: with)?(?: status| code)? n\b|non-zero exit|no (?:matches|results?|files?) (?:found|matched)|nothing (?:found|matched)|\bnot found$/i;
 
   function toolLoopText(value) {
     if (value === null || typeof value === "undefined") {
@@ -16509,25 +16521,68 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return extractContentText(value);
   }
 
-  // {tool, error, key} of a failed tool call of any provider, or null.
-  function toolLoopFailureOf(data, entry) {
+  function toolLoopArgs(value) {
+    if (value === null || typeof value === "undefined" || value === "") {
+      return "";
+    }
+    var text;
+    try {
+      text = typeof value === "string" ? value : JSON.stringify(value);
+    } catch (_ignoreArgs) {
+      text = String(value);
+    }
+    text = trim(String(text || "")).replace(/\s+/g, " ");
+    return text === "{}" ? "" : text.substring(0, TOOL_LOOP_ARGS_MAX);
+  }
+
+  // A call's input, kept by its id until its update (Vibe sends it with the tool_call only).
+  function rememberToolCallInput(entry, toolCallId, rawInput) {
+    var id = trim(toolCallId);
+    var args = toolLoopArgs(rawInput);
+    if (!entry || !id.length || !args.length) {
+      return;
+    }
+    if (!entry.toolCallInputs) {
+      entry.toolCallInputs = {};
+      entry.toolCallInputOrder = [];
+    }
+    if (!Object.prototype.hasOwnProperty.call(entry.toolCallInputs, id)) {
+      entry.toolCallInputOrder.push(id);
+      if (entry.toolCallInputOrder.length > 200) {
+        delete entry.toolCallInputs[entry.toolCallInputOrder.shift()];
+      }
+    }
+    entry.toolCallInputs[id] = args;
+  }
+
+  // {tool, toolKey, failed, error, key} of a finished tool call of any provider, or null (still running, no tool, or a
+  // failure handled elsewhere).
+  function toolLoopCallOf(data, entry) {
     data = data || {};
     var item = data.item && typeof data.item === "object" ? data.item : null;
-    var failed = trim(data.status) === "failed" || (item !== null && trim(item.status) === "failed");
-    if (!failed || data.mcpLost === true || (data.failure && data.failure.retryable === true)) {
+    var status = trim(data.status);
+    var failed = status === "failed" || (item !== null && trim(item.status) === "failed");
+    if (!failed && status !== "completed") {
+      return null;
+    }
+    if (failed && (data.mcpLost === true || (data.failure && data.failure.retryable === true))) {
       return null;
     }
     // an ACP update names its call only by id: its title is the one of its tool_call
-    var known = entry && entry.toolCallTitles && trim(data.toolCallId).length ? entry.toolCallTitles[trim(data.toolCallId)] : "";
+    var callId = trim(data.toolCallId);
+    var known = entry && entry.toolCallTitles && callId.length ? entry.toolCallTitles[callId] : "";
     var tool = trim(String(data.toolName || data.title || known || "").split(/[\s:(]/)[0]);
     if (item !== null && (item.type === "mcpToolCall" || item.type === "dynamicToolCall")) {
       tool = trim(item.tool) || tool;
     } else if (item !== null && item.type === "commandExecution") {
       tool = "shell";
     }
-    var command = item !== null && item.type === "commandExecution" ? trim(item.command) : "";
     if (!tool.length) {
       return null;
+    }
+    var toolKey = tool.toLowerCase().replace(/^mcp__?[a-z0-9_-]+?(?:__|\.)/, "");
+    if (!failed) {
+      return { tool: tool, toolKey: toolKey, failed: false };
     }
     var error = "";
     if (data.failure) {
@@ -16541,7 +16596,20 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     error = trim(String(error).replace(/\s+/g, " "));
     var said = error.length > TOOL_LOOP_ERROR_MAX ? error.substring(0, TOOL_LOOP_ERROR_MAX) + "..." : error;
     var signature = error.toLowerCase().replace(/[0-9]+/g, "N").substring(0, TOOL_LOOP_ERROR_MAX);
-    return { tool: tool, error: said, key: tool.toLowerCase().replace(/^mcp__?[a-z0-9_-]+?(?:__|\.)/, "") + "\n" + command + "\n" + signature };
+    var args = "";
+    if (TOOL_LOOP_ARGUMENT_TOOLS.test(toolKey) || TOOL_LOOP_GENERIC_ERROR.test(signature)) {
+      if (item !== null) {
+        args = toolLoopArgs(item.type === "commandExecution" ? item.command : (item.arguments || item.input || null));
+      }
+      args = args || toolLoopArgs(data.input) || (entry && entry.toolCallInputs && callId.length ? trim(entry.toolCallInputs[callId]) : "")
+        || toolLoopArgs(data.update && (data.update.rawInput || data.update.raw_input));
+    }
+    return { tool: tool, toolKey: toolKey, failed: true, error: said, key: toolKey + "\n" + args + "\n" + signature };
+  }
+
+  function toolLoopFailureOf(data, entry) {
+    var call = toolLoopCallOf(data, entry);
+    return call !== null && call.failed ? call : null;
   }
 
   // The providers whose turn the Bridge can cancel and go on with a note.
@@ -16550,22 +16618,49 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return protocol === "acp" || protocol === "codex-app-server" || protocol === "claude-stream-json";
   }
 
-  function noteToolLoopFailure(entry, data) {
-    var failure = toolLoopFailureOf(data, entry);
-    if (failure === null) {
+  // Every finished tool call of a running turn: a success of a tool resets its counts and lifts its note.
+  function noteToolLoopUpdate(entry, data) {
+    var call = toolLoopCallOf(data, entry);
+    if (call === null) {
       return;
     }
-    var loop = entry.toolLoop || (entry.toolLoop = { counts: {}, noted: "", noteDue: false, stopped: false, note: null });
+    var loop = entry.toolLoop;
+    if (!call.failed) {
+      if (!loop || loop.stopped) {
+        return;
+      }
+      var prefix = call.toolKey + "\n";
+      for (var key in loop.counts) {
+        if (Object.prototype.hasOwnProperty.call(loop.counts, key) && key.indexOf(prefix) === 0) {
+          delete loop.counts[key];
+        }
+      }
+      if (loop.noted.indexOf(prefix) === 0) {
+        loop.noted = "";
+      }
+      return;
+    }
+    noteToolLoopFailure(entry, call);
+  }
+
+  function noteToolLoopFailure(entry, failure) {
+    if (failure && !failure.key) {
+      failure = toolLoopFailureOf(failure, entry);
+    }
+    if (!failure) {
+      return;
+    }
+    var loop = entry.toolLoop || (entry.toolLoop = { counts: {}, noted: "", noteDue: false, stopped: false, note: null, notes: 0 });
     if (loop.stopped) {
       return;
     }
     var count = Number(loop.counts[failure.key] || 0) + 1;
     loop.counts[failure.key] = count;
     var repeated = loop.noted.length && (loop.noted === failure.key || count >= TOOL_LOOP_NOTE_AT);
-    if (!repeated && (count !== TOOL_LOOP_NOTE_AT || loop.noted.length)) {
+    if (!repeated && count !== TOOL_LOOP_NOTE_AT) {
       return;
     }
-    var stop = repeated || !toolLoopCanNote(entry);
+    var stop = repeated || !toolLoopCanNote(entry) || Number(loop.notes || 0) >= TOOL_LOOP_NOTES_MAX;
     var line = "Agent Bridge: `" + failure.tool + "` failed " + count + " times in this turn with the same error; "
       + (stop ? "the turn was stopped." : "the agent was stopped and told to change its approach.");
     pushEvent(entry, "warning", {
@@ -16586,6 +16681,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       loop.noted = failure.key;
       loop.noteDue = true;
       loop.note = failure;
+      loop.notes = Number(loop.notes || 0) + 1;
     }
     try { log.info("(lib_ConvertigoAgentBridge) " + line + " Handle " + entry.handle); } catch (_ignoreLoopLog) {}
     var adapter = TURN_INTERRUPT_ADAPTERS[String(entry.protocol)];
@@ -19223,6 +19319,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       eventData.status = update.status || "";
       rememberToolCallTitle(entry, eventData.toolCallId, eventData.title, update.kind);
       rememberAcpToolStart(entry, eventData.toolCallId);
+      rememberToolCallInput(entry, eventData.toolCallId, update.rawInput || update.raw_input || null);
       rememberVibeBrowserProofCall(entry, eventData.toolCallId, eventData.title, update.rawInput || update.raw_input || null);
       entry.turnTail = "";
       entry.turnFinalText = "";
