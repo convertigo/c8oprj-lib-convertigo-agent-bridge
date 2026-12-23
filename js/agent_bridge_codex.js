@@ -166,6 +166,34 @@
     return compact.length >= 220 && (compact.indexOf(" - ") !== -1 || compact.indexOf(";") !== -1);
   }
 
+  // A Codex turn the Bridge interrupted for identical failures of a tool (noteToolLoopFailure): a new turn on the same
+  // thread with the note, the settings of the user's turn. true when sent.
+  function codexToolLoopNote(entry) {
+    var last = entry.codexLastTurnParams;
+    if (!last || !trim(entry.codexThreadId || entry.sessionId).length || !processAlive(entry.process)) {
+      return false;
+    }
+    var note = takeToolLoopNote(entry);
+    if (note === null) {
+      return false;
+    }
+    var params = {};
+    for (var key in last) {
+      if (Object.prototype.hasOwnProperty.call(last, key)) {
+        params[key] = last[key];
+      }
+    }
+    params.threadId = entry.codexThreadId || entry.sessionId;
+    params.clientUserMessageId = "bridge-loop-" + now();
+    params.input = [{ type: "text", text: note, text_elements: [] }];
+    try {
+      sendCodexAppServerRequest(entry, "turn/start", params);
+      return true;
+    } catch (_ignoreLoopNoteSend) {
+      return false;
+    }
+  }
+
   function pushCodexTurnEnd(entry, data) {
     if (entry.codexTurnEnded) {
       return;
@@ -1807,6 +1835,10 @@
           codexAppServerHandleItem(entry, completedTurn.items[i], true);
         }
       }
+      if (codexToolLoopNote(entry)) {
+        // the turn the Bridge interrupted for identical failures of a tool goes on with its note
+        return;
+      }
       pushCodexTurnEnd(entry, {
         result: params,
         provider: "codex",
@@ -2940,7 +2972,10 @@
         return { ok: false, status: "error", handle: handle, error: "Codex app-server thread id is missing", state: statusOf(entry), timestamp: now() };
       }
       try {
-        var turnPending = sendCodexAppServerRequest(entry, "turn/start", codexTurnParams(entry, options, promptText, appServerRequestId));
+        var turnParams = codexTurnParams(entry, options, promptText, appServerRequestId);
+        // what a note of the Bridge sent within this turn starts with (codexToolLoopNote)
+        entry.codexLastTurnParams = turnParams;
+        var turnPending = sendCodexAppServerRequest(entry, "turn/start", turnParams);
         entry.codexHasStartedTurn = true;
         pushEvent(entry, "turn/start", {
           requestId: turnPending.id,

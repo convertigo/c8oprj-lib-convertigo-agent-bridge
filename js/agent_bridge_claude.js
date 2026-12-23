@@ -3439,6 +3439,14 @@
     if (message.session_id && !trim(entry.sessionId).length) {
       entry.sessionId = String(message.session_id);
     }
+    // The turn the Bridge interrupted for identical failures of a tool (noteToolLoopFailure) goes on with its note.
+    var loopNote = entry.turnInterrupted === true ? takeToolLoopNote(entry) : null;
+    if (loopNote !== null) {
+      try {
+        writeJson(entry, { type: "user", message: { role: "user", content: [{ type: "text", text: loopNote }] } });
+        return;
+      } catch (_ignoreLoopNote) {}
+    }
     try {
       var modelUsage = message.modelUsage || {};
       for (var modelName in modelUsage) {

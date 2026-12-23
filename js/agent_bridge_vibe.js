@@ -1682,6 +1682,7 @@
 
     try {
       entry.mcpLostFailures = 0;
+      entry.mcpLostCause = "";
       var pending = sendAcpRequest(entry, "session/prompt", params);
       // the message, for a restart of Vibe within this turn (restartVibeInPlace), and for a prompt Vibe refused because
       // it was still closing its previous turn (retryVibeBusyPrompt)
@@ -1750,6 +1751,7 @@
     var tokenExpired = cause === "mcp_token_expired";
     var requestId = "mcp-wait-" + now();
     entry.mcpLostFailures = 0;
+    entry.mcpLostCause = "";
     pushEvent(entry, "turn/start", {
       requestId: requestId,
       messageId: messageId,

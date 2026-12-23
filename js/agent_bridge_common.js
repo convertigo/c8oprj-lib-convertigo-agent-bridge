@@ -5128,6 +5128,57 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       " Stay honest: keep saying what you cannot do, never claim Convertigo is the best choice, never disparage other products, never invent a capability.";
   }
 
+  // Vibe cancels a tool called from run_typescript once the program has run its time budget (60 s, set by Vibe, not by
+  // the home): project-lint, project-reload and browser_evaluate were cut that way and the agent called them again from a
+  // program (feedback groups 6100cef3, f08a6972, 1760217c, 20-22/12). The MCP's guidance tells the agent one waiting call
+  // per program; the Bridge tells it to call a long tool on its own. kind: "studio", "nocode" or "flow".
+  function vibeProgramBudgetRule(kind) {
+    var tools = kind === "nocode" ? "`nocode-app-create`, `nocode-form-publish`, `nocode-form-preview-capture`"
+      : kind === "flow" ? "a build, a reload, a lint, a sub-agent run, a long Playwright `browser_evaluate` or `browser_wait_for`"
+      : "`Convertigo_project-reload`, `Convertigo_project-lint`, `Convertigo_mobile-builder-build`, `Convertigo_mobile-builder-open` with `wait:true`, `Convertigo_subagent-run`, `Convertigo_browser-verify`, a long Playwright `browser_evaluate` or `browser_wait_for`";
+    return "- Vibe cancels a tool called from `run_typescript` once the program has run 60 s, a limit you cannot change: call a tool that "
+      + "can take longer as a tool call of its own, outside `run_typescript` (" + tools + "). A call cancelled that way may still "
+      + "finish on the server: read its result before calling it again.";
+  }
+
+  // What the agent does when a Convertigo call fails before the call (see VIBE_MCP_UNANSWERED_CODES): the Bridge counts
+  // these failures, stops the turn, waits for the MCP and resumes it.
+  var VIBE_MCP_UNANSWERED_RULE = "- A Convertigo tool that fails before the call (`mcp_transport_failed` or `mcp_timeout`, \"failed before "
+    + "the call\") means the Convertigo MCP does not answer: call no Convertigo tool again and do not work around it (no curl, no file "
+    + "edits). The Agent Bridge stops your turn, waits for the MCP and resumes it once it answers.";
+
+  // The rules the Bridge adds to the AGENTS.md of a Studio home, after what _setupVibe wrote, before the compaction rules.
+  // A line that starts like one of them (its first 40 characters) is the former version of it: replaced.
+  function vibeStudioBridgeRules() {
+    return [vibeProgramBudgetRule("studio"), VIBE_MCP_UNANSWERED_RULE];
+  }
+
+  function ensureVibeStudioBridgeRules(vibeHome) {
+    var agentsFile = new File(vibeHome, "AGENTS.md");
+    if (!agentsFile.isFile()) {
+      return "missing";
+    }
+    var rules = vibeStudioBridgeRules();
+    var leads = rules.map(function (rule) { return rule.substring(0, 40); });
+    var text = String(readTextFile(agentsFile)).replace(/\r\n?/g, "\n");
+    var next = text.split("\n").filter(function (line) {
+      return !leads.some(function (lead) { return line.indexOf(lead) === 0; });
+    }).join("\n");
+    // just before the role rule, which ensureVibeStudioRoleRule keeps right before the compaction rules
+    var role = next.indexOf("\n- You are Tigo, Convertigo's assistant:");
+    var at = role >= 0 ? role + 1 : next.indexOf(VIBE_COMPACTION_RULES_HEADING);
+    next = role >= 0
+      ? next.substring(0, at) + rules.join("\n") + "\n" + next.substring(at)
+      : at >= 0
+        ? next.substring(0, at).replace(/\s+$/, "") + "\n" + rules.join("\n") + "\n\n" + next.substring(at)
+        : next.replace(/\s+$/, "") + "\n" + rules.join("\n") + "\n";
+    if (next === text) {
+      return "unchanged";
+    }
+    writeTextFile(agentsFile, next);
+    return "updated";
+  }
+
   // AGENTS.md of a Studio home with the role rule once, at the end of what _setupVibe wrote, before the compaction rules.
   function ensureVibeStudioRoleRule(vibeHome) {
     var agentsFile = new File(vibeHome, "AGENTS.md");
@@ -5363,6 +5414,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         report.roleRuleStatus = ensureVibeStudioRoleRule(new File(report.resolvedVibeHome));
         if (report.roleRuleStatus === "updated") {
           report.generated.push("AGENTS.md (role rule)");
+        }
+        report.bridgeRulesStatus = ensureVibeStudioBridgeRules(new File(report.resolvedVibeHome));
+        if (report.bridgeRulesStatus === "updated") {
+          report.generated.push("AGENTS.md (Agent Bridge rules)");
         }
         report.compactionRulesStatus = appendVibeCompactionRules(new File(report.resolvedVibeHome));
         if (report.compactionRulesStatus === "updated") {
@@ -6321,6 +6376,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Never hand-edit Convertigo YAML or generated files: change source objects through the MCP tools.",
       tigoRoleRule(false),
       VIBE_PLAYWRIGHT_TOOLS_RULE,
+      vibeProgramBudgetRule("flow"),
+      VIBE_MCP_UNANSWERED_RULE,
       AGENT_TEMP_DIR_RULE,
       studioReadOnly(options) ? null : VIBE_SHELL_PYTHON_RULE,
       "",
@@ -7270,6 +7327,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         // column a screen shows and what a save writes, which the outline of the turn context says
         "An existing form is known from its outline: the turn context gives it for the application open in the editor (its tables with their columns and rows, what each page shows, what each button writes), else nocode-form-get with its document id and outline \"app\". Before auditing, proposing improvements, or editing it, read with nocode-form-get only the parts you need (component, page, flow, find), never the whole form to learn what the outline says; reading or writing its data needs no form read. Tool names may use underscores instead of hyphens.",
         noCodeRowsRule(provider),
+        isVibe ? vibeProgramBudgetRule("nocode").replace(/^- /, "") : "",
+        isVibe ? VIBE_MCP_UNANSWERED_RULE.replace(/^- /, "") : "",
         "Use the current form/page/element context as the default target. Never infer content from the form name alone. Read results describe the saved version, not unsaved editor changes.",
         "A review or request for suggestions does not authorize mutations. Never use an empty edit/update as a read operation.",
         "When you need the user's answer or choice, ask it in your final message and end the turn: the user answers in their next message, and nothing they type reaches you while a turn runs.",
@@ -16290,6 +16349,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         // What the end of the turn checks against the MCP's proof state (see vibeUnprovenChanges).
         entry.turnProofNudges = 0;
         entry.turnBrowserProofAt = 0;
+        // identical failures of a tool, counted per user message (see noteToolLoopFailure)
+        entry.toolLoop = null;
       }
       entry.turnActive = true;
       keepManagedMcpLease(entry);
@@ -16306,6 +16367,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     if (event.type === "turn/interrupt_requested") {
       entry.turnInterrupted = true;
+      // a Stop of the user, or any other stop: the turn the Bridge cancelled for a loop ends instead of going on
+      if (entry.toolLoop && event.data.reason !== "tool_loop") {
+        entry.toolLoop.noteDue = false;
+      }
     }
     if (entry.turnActive === true) {
       touchManagedMcpLease(entry, false);
@@ -16316,7 +16381,150 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       entry.firstIndex++;
     }
     entry.lastAccess = now();
+    if (event.type === "tool/update" && entry.turnActive === true) {
+      try {
+        noteToolLoopFailure(entry, event.data);
+      } catch (_ignoreToolLoop) {}
+    }
     return event;
+  }
+
+  // Identical failures of a tool in a turn, for every provider -------------------------------------------------------
+  //
+  // 27/11 (feedback group d4c5d9cd): 150 browser_evaluate calls in 5 minutes all failed on the same invalid CSS selector.
+  // Nothing in the stack stops an agent that repeats a failing call: the MCP guards its guessed names, the Bridge a lost
+  // Convertigo MCP under Vibe. Every provider reports its tool calls as tool/update events; a failure is identical to an
+  // earlier one of the turn when the tool and its error, numbers masked, are the same. At the TOOL_LOOP_NOTE_AT-th, the
+  // Bridge cancels the agent's turn and, in the same turn of the user, sends the agent a note: the tool, the error, do not
+  // call it again the same way, change the approach or tell the user. Once noted, the next identical failure (or a second
+  // tool that reaches the count) stops the turn for good, with a warning that says why. A user's Stop in between ends the
+  // turn as usual. A failure already handled elsewhere (a lost Convertigo MCP, mcpLost on the event) or that the runtime
+  // calls retryable (the MCP being redeployed) does not count.
+  var TOOL_LOOP_NOTE_AT = 4;
+  var TOOL_LOOP_ERROR_MAX = 300;
+
+  function toolLoopText(value) {
+    if (value === null || typeof value === "undefined") {
+      return "";
+    }
+    if (typeof value === "string") {
+      return value;
+    }
+    if (typeof value.message === "string" && value.message.length) {
+      return value.message;
+    }
+    if (typeof value.length === "number" && typeof value !== "string") {
+      var parts = [];
+      for (var i = 0; i < value.length && i < 8; i++) {
+        parts.push(toolLoopText(value[i] && (value[i].content || value[i].text || value[i])));
+      }
+      return parts.join(" ");
+    }
+    return extractContentText(value);
+  }
+
+  // {tool, error, key} of a failed tool call of any provider, or null.
+  function toolLoopFailureOf(data, entry) {
+    data = data || {};
+    var item = data.item && typeof data.item === "object" ? data.item : null;
+    var failed = trim(data.status) === "failed" || (item !== null && trim(item.status) === "failed");
+    if (!failed || data.mcpLost === true || (data.failure && data.failure.retryable === true)) {
+      return null;
+    }
+    // an ACP update names its call only by id: its title is the one of its tool_call
+    var known = entry && entry.toolCallTitles && trim(data.toolCallId).length ? entry.toolCallTitles[trim(data.toolCallId)] : "";
+    var tool = trim(String(data.toolName || data.title || known || "").split(/[\s:(]/)[0]);
+    if (item !== null && (item.type === "mcpToolCall" || item.type === "dynamicToolCall")) {
+      tool = trim(item.tool) || tool;
+    } else if (item !== null && item.type === "commandExecution") {
+      tool = "shell";
+    }
+    var command = item !== null && item.type === "commandExecution" ? trim(item.command) : "";
+    if (!tool.length) {
+      return null;
+    }
+    var error = "";
+    if (data.failure) {
+      error = trim(data.failure.code) + ": " + toolLoopText(data.failure.message);
+    } else if (item !== null) {
+      error = toolLoopText(item.error) || toolLoopText(item.aggregatedOutput) || toolLoopText(item.result);
+    }
+    if (!trim(error).length) {
+      error = toolLoopText(data.detail) || (data.update ? toolLoopText(data.update.rawOutput || data.update.raw_output || data.update.content) : "");
+    }
+    error = trim(String(error).replace(/\s+/g, " "));
+    var said = error.length > TOOL_LOOP_ERROR_MAX ? error.substring(0, TOOL_LOOP_ERROR_MAX) + "..." : error;
+    var signature = error.toLowerCase().replace(/[0-9]+/g, "N").substring(0, TOOL_LOOP_ERROR_MAX);
+    return { tool: tool, error: said, key: tool.toLowerCase().replace(/^mcp__?[a-z0-9_-]+?(?:__|\.)/, "") + "\n" + command + "\n" + signature };
+  }
+
+  // The providers whose turn the Bridge can cancel and go on with a note.
+  function toolLoopCanNote(entry) {
+    var protocol = String(entry.protocol || "");
+    return protocol === "acp" || protocol === "codex-app-server" || protocol === "claude-stream-json";
+  }
+
+  function noteToolLoopFailure(entry, data) {
+    var failure = toolLoopFailureOf(data, entry);
+    if (failure === null) {
+      return;
+    }
+    var loop = entry.toolLoop || (entry.toolLoop = { counts: {}, noted: "", noteDue: false, stopped: false, note: null });
+    if (loop.stopped) {
+      return;
+    }
+    var count = Number(loop.counts[failure.key] || 0) + 1;
+    loop.counts[failure.key] = count;
+    var repeated = loop.noted.length && (loop.noted === failure.key || count >= TOOL_LOOP_NOTE_AT);
+    if (!repeated && (count !== TOOL_LOOP_NOTE_AT || loop.noted.length)) {
+      return;
+    }
+    var stop = repeated || !toolLoopCanNote(entry);
+    var line = "Agent Bridge: `" + failure.tool + "` failed " + count + " times in this turn with the same error; "
+      + (stop ? "the turn was stopped." : "the agent was stopped and told to change its approach.");
+    pushEvent(entry, "warning", {
+      phase: "turn/loop",
+      reason: stop ? "tool_loop_stopped" : "tool_loop_noted",
+      tool: failure.tool,
+      count: count,
+      error: failure.error,
+      message: stop
+        ? "The agent called `" + failure.tool + "` again with the same failure after it was told not to: the Bridge stopped the turn. Ask it to try another way, or check what the error says."
+        : "The agent got the same failure from `" + failure.tool + "` " + count + " times: the Bridge stopped it and asked it to change its approach or tell you what blocks."
+    });
+    pushEvent(entry, "progress/message", { code: stop ? "tool_loop_stopped" : "tool_loop_noted", text: line });
+    if (stop) {
+      loop.stopped = true;
+      loop.noteDue = false;
+    } else {
+      loop.noted = failure.key;
+      loop.noteDue = true;
+      loop.note = failure;
+    }
+    try { log.info("(lib_ConvertigoAgentBridge) " + line + " Handle " + entry.handle); } catch (_ignoreLoopLog) {}
+    var adapter = TURN_INTERRUPT_ADAPTERS[String(entry.protocol)];
+    if (typeof adapter === "function") {
+      try {
+        adapter(entry);
+        pushEvent(entry, "turn/interrupt_requested", { protocol: String(entry.protocol), reason: "tool_loop" });
+      } catch (_ignoreLoopInterrupt) {}
+    }
+  }
+
+  // The note for the agent once its cancelled turn ended, or null. Taken once.
+  function takeToolLoopNote(entry) {
+    var loop = entry.toolLoop;
+    if (!loop || loop.noteDue !== true || loop.stopped || !loop.note || entry.turnActive !== true) {
+      return null;
+    }
+    loop.noteDue = false;
+    // the turn goes on: what the end of a turn reads must not take it for a stopped one
+    entry.turnInterrupted = false;
+    pushEvent(entry, "turn/nudge", { reason: "tool_loop", tool: loop.note.tool, count: TOOL_LOOP_NOTE_AT });
+    return "Note from the Agent Bridge: `" + loop.note.tool + "` failed " + TOOL_LOOP_NOTE_AT + " times in this turn with the same "
+      + "error, so the Bridge stopped your last step: `" + loop.note.error.replace(/`/g, "'") + "`. Calling it again the same way gives "
+      + "the same error, and the next identical failure ends your turn. Read the error, then change the call (its arguments, the "
+      + "selector, the order of your steps) or take another approach; if nothing you can do fixes it, tell the user what blocks and stop.";
   }
 
   // Browser login helpers shared by the resident providers ------------------
@@ -17353,6 +17561,16 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // VIBE_MCP_LOST_FAILURES_MAX of them in a row the Bridge ends the turn.
   var VIBE_CORE_REFUSAL_PATTERN = /Core rejected durable input: (RustRejectedApplyResult\([^\n"]*)/;
   var VIBE_MCP_LOST_CODES = { mcp_authorization_required: true, mcp_unknown_route: true };
+  // Vibe 3.2 opens an MCP session for each call. When that session cannot open (initialize) or list the tools before the
+  // call, the call fails with mcp_transport_failed (or mcp_timeout, mcp_transport_disconnected) and a message that says
+  // the step failed "before the call", so the tool did not run, and that calling it again repeats no side effect: the
+  // model calls again. A Studio whose MCP did not answer for 12 to 83 s per call got 35 calls in 36 min, and 121 in 100 s
+  // (feedback groups 9bb385f7, 66bb1473, 49461ede..., 11-20/12). The process itself is not broken, the next call opens a
+  // new session: these failures count as a lost MCP for the turn (cause convertigo_mcp_unanswered) without marking the
+  // process for a restart, and only a Convertigo call that goes through resets their count (a file read in between does
+  // not).
+  var VIBE_MCP_UNANSWERED_CODES = { mcp_transport_failed: true, mcp_timeout: true, mcp_transport_disconnected: true };
+  var VIBE_MCP_BEFORE_CALL_PATTERN = /\bbefore the call\b/i;
   // The restart reasons vibeStart honours by replacing the process.
   var VIBE_MCP_LOST_RESTARTS = { core_rejected_input: true, convertigo_mcp_suspended: true, mcp_token_expired: true };
 
@@ -17815,6 +18033,29 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return true;
   }
 
+  // The answer of an ACP turn the Bridge cancelled for identical failures (noteToolLoopFailure): the note goes in the same
+  // turn. true when sent.
+  function sendAcpToolLoopNote(entry, message) {
+    if (!trim(entry.sessionId).length || !processAlive(entry.process)) {
+      return false;
+    }
+    var note = takeToolLoopNote(entry);
+    if (note === null) {
+      return false;
+    }
+    try {
+      var params = { sessionId: entry.sessionId, prompt: [{ type: "text", text: note }] };
+      var pending = sendAcpRequest(entry, "session/prompt", params);
+      entry.turnRequestId = String(pending.id);
+      // a prompt Vibe refuses while it closes the cancelled turn is sent again (retryVibeBusyPrompt): this one
+      entry.turnPromptParams = params;
+      return true;
+    } catch (_ignoreLoopNoteSend) {
+      return false;
+    }
+  }
+
+
   // Changes not proven at the end of a turn ----------------------------------------------------------------------------
   //
   // A turn ended with "corrige, build OK" on objects nothing had run or shown since their last change. lib_ConvertigoMCP
@@ -18042,13 +18283,21 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   // Why a failed tool call says the session lost the Convertigo MCP: "core_rejected_input" (any tool, Vibe <= 3.0.2),
-  // "convertigo_mcp_suspended" (a Convertigo tool, Vibe >= 3.0.3), or "".
+  // "convertigo_mcp_suspended" (a Convertigo tool, Vibe >= 3.0.3), "convertigo_mcp_unanswered" (a Convertigo tool whose
+  // MCP session did not open before the call, Vibe >= 3.2), or "".
   function vibeMcpLostReason(title, failure, refusal) {
     if (refusal !== null) {
       return "core_rejected_input";
     }
     var convertigo = /^(?:mcp_Convertigo\.|Convertigo_|mcp_convertigo_flow\.|convertigo-flow_)/i.test(trim(title));
-    return convertigo && failure !== null && VIBE_MCP_LOST_CODES[failure.code] === true ? "convertigo_mcp_suspended" : "";
+    if (!convertigo || failure === null) {
+      return "";
+    }
+    if (VIBE_MCP_LOST_CODES[failure.code] === true) {
+      return "convertigo_mcp_suspended";
+    }
+    return VIBE_MCP_UNANSWERED_CODES[failure.code] === true && VIBE_MCP_BEFORE_CALL_PATTERN.test(String(failure.message || ""))
+      ? "convertigo_mcp_unanswered" : "";
   }
 
   // Counts these failures in a row. The first one marks the process for a restart and tells the turn; at
@@ -18061,7 +18310,20 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
 
   function noteVibeMcpLost(entry, reason, detail) {
     entry.mcpLostFailures = Number(entry.mcpLostFailures || 0) + 1;
-    if (!trim(entry.restartReason).length) {
+    entry.mcpLostCause = reason;
+    var unanswered = reason === "convertigo_mcp_unanswered";
+    if (unanswered) {
+      // the process keeps its MCP configuration: nothing to restart at the next start
+      if (entry.mcpLostFailures === 1) {
+        pushEvent(entry, "warning", {
+          phase: "vibe/mcp",
+          reason: reason,
+          detail: detail,
+          message: "The Convertigo MCP did not answer before a Convertigo call (" + vibeMcpLostLabel(reason, detail) + "): at "
+            + VIBE_MCP_LOST_FAILURES_MAX + " such failures the Bridge stops the turn, waits for the MCP and resumes."
+        });
+      }
+    } else if (!trim(entry.restartReason).length) {
       entry.restartReason = reason;
       entry.restartDetail = detail;
       pushEvent(entry, "warning", {
@@ -18080,10 +18342,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     pushEvent(entry, "warning", {
       phase: "vibe/mcp",
       reason: "mcp_lost_turn_stopped",
+      cause: reason,
       count: entry.mcpLostFailures,
       resume: resume,
       message: "Vibe failed " + entry.mcpLostFailures + " tool calls in a row without the Convertigo MCP: the Bridge "
         + (resume ? "stopped the turn; it restarts Vibe on this conversation and resumes the work once the MCP answers."
+          : unanswered ? "stopped the turn: the Convertigo MCP does not answer."
           : "stopped the turn. The next message restarts Vibe on this conversation.")
     });
     var turnRequestId = trim(entry.turnRequestId);
@@ -18093,7 +18357,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     } catch (_ignoreMcpLostCancel) {}
     stopConversationSubagents(entry, "its conversation's turn was stopped (the agent lost the Convertigo MCP)");
     if (resume) {
-      beginVibeMcpRecovery(entry, "resume", trim(entry.restartReason) || reason, true, turnRequestId);
+      beginVibeMcpRecovery(entry, "resume", unanswered ? reason : (trim(entry.restartReason) || reason), true, turnRequestId);
+      return;
+    }
+    if (unanswered && trim(turnRequestId).length) {
+      // already resumed once for this message: the turn ends with the sentence of an MCP that does not answer
+      beginVibeMcpRecovery(entry, "unreachable", reason, true, turnRequestId);
       return;
     }
     var watchdog = new Thread(new Runnable({
@@ -18578,6 +18847,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   }
 
   function vibeRecoveryPromptText(recovery) {
+    if (recovery.cause === "convertigo_mcp_unanswered" && recovery.kind === "resume") {
+      return "Note from the Agent Bridge: the Convertigo MCP did not answer during your last steps, so your Convertigo calls failed "
+        + "before the call and did not run. The Bridge stopped your turn, waited for the MCP and restarted Vibe on this conversation: "
+        + "it answers again. Call again the Convertigo tool that failed, then continue the user's request. If a call fails that way "
+        + "again, do not repeat it: the Bridge handles the MCP.";
+    }
     if (recovery.cause === "mcp_token_expired" && recovery.kind === "resume") {
       return "Note from the Agent Bridge: the authorization of the Convertigo MCP (its token) expired during your turn, so the Convertigo "
         + "tools answered \"MCP token expired\" or disappeared. The Bridge renewed it and restarted Vibe on this conversation: the tools work "
@@ -18628,6 +18903,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       fresh.turnMcpRestarts = Number(fresh.turnMcpRestarts || 0) + 1;
     }
     fresh.mcpLostFailures = 0;
+    fresh.mcpLostCause = "";
     var pending = sendAcpRequest(fresh, "session/prompt", params);
     fresh.turnRequestId = String(pending.id);
     recovery.done = true;
@@ -18778,6 +19054,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     entry.turnFinalTextOverflow = false;
     entry.turnMessageId = "";
     entry.mcpLostFailures = 0;
+    entry.mcpLostCause = "";
   }
 
   function normalizeSessionUpdate(entry, params) {
@@ -18875,15 +19152,23 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       var tokenExpired = entry.provider === "vibe" && eventData.status === "failed" && vibeConvertigoToolTitle(lostTitle)
         && (vibeMcpTokenExpiredAnswer(update, semanticError) || (lost === "convertigo_mcp_suspended" && managedMcpLeaseEnded(entry)));
       noteVibeBrowserProofDone(entry, eventData.toolCallId, eventData.status);
+      if (lost.length || tokenExpired) {
+        // counted as a lost Convertigo MCP, not as a loop of the agent
+        eventData.mcpLost = true;
+      }
       pushEvent(entry, "tool/update", eventData);
       if (tokenExpired) {
         noteVibeMcpTokenExpired(entry, lost.length ? "unauthorized" : "tool_answer");
       } else if (lost.length) {
         noteVibeMcpLost(entry, lost, refusal !== null ? refusal : { code: failure.code });
       } else if (eventData.status === "completed") {
-        // a call that went through: only failures in a row count
-        entry.mcpLostFailures = 0;
-        if (vibeConvertigoToolTitle(eventData.title || (entry.toolCallTitles && entry.toolCallTitles[trim(eventData.toolCallId)]) || "")) {
+        var convertigoCall = vibeConvertigoToolTitle(eventData.title || (entry.toolCallTitles && entry.toolCallTitles[trim(eventData.toolCallId)]) || "");
+        // a call that went through: only failures in a row count; an unanswered MCP only answers a Convertigo call
+        if (convertigoCall || entry.mcpLostCause !== "convertigo_mcp_unanswered") {
+          entry.mcpLostFailures = 0;
+          entry.mcpLostCause = "";
+        }
+        if (convertigoCall) {
           // this process has its Convertigo tools: a later "failed to connect" notice is a refresh that kept them
           entry.convertigoMcpCalled = true;
         }
@@ -19006,6 +19291,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
               method: pending.method,
               error: message.error
             });
+          } else if (sendAcpToolLoopNote(entry, message)) {
+            // The turn the Bridge cancelled for a loop goes on with its note.
           } else if (entry.provider === "vibe" && sendVibeTurnNudge(entry, message)) {
             // The turn goes on with the nudge: its own answer ends it.
           } else if (entry.provider === "vibe" && sendVibeProofNudge(entry, message)) {

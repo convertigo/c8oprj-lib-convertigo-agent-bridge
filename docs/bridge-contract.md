@@ -401,6 +401,51 @@ lequel Vibe n'a plus d'outil Convertigo. Le Bridge :
 La reprise d'un MCP perdu (`convertigo_mcp_suspended`) renouvelle de meme le
 jeton avant de redemarrer Vibe quand son bail est fini.
 
+### MCP Convertigo muet avant l'appel (Vibe)
+
+Vibe 3.2 ouvre une session MCP pour chaque appel. Quand le MCP Convertigo ne
+repond pas, l'ouverture (ou la liste des outils) echoue et l'appel finit en
+`failed` avec `mcp_transport_failed`, `mcp_timeout` ou
+`mcp_transport_disconnected` et un message qui dit `failed before the call` :
+l'outil n'a pas tourne. Le Bridge compte ces echecs comme un MCP perdu (cause
+`convertigo_mcp_unanswered`) :
+
+- le premier pousse `warning` `convertigo_mcp_unanswered` (`phase: "vibe/mcp"`,
+  `detail`) ; seul un appel Convertigo qui passe remet le compte a zero, un autre
+  outil non ; le process n'est pas marque pour un redemarrage ;
+- au troisieme, `warning` `mcp_lost_turn_stopped` (`cause`, `count`, `resume`),
+  annulation du tour Vibe, attente du MCP puis redemarrage de Vibe sur la meme
+  session dans le meme tour, avec une note qui dit a l'agent de refaire l'appel
+  qui a echoue (`mcp_lost_resumed`), une fois par message ;
+- deja repris pour ce message, ou MCP qui ne revient pas : `warning`
+  `convertigo_mcp_unreachable` (`cause: "convertigo_mcp_unanswered"`) et
+  `turn/error` `{code: "convertigo_mcp_unreachable", message}`, la phrase
+  bilingue qui dit que le MCP ne repond pas ;
+- l'evenement `tool/update` de ces echecs porte `mcpLost: true`.
+
+Les instructions des homes Vibe (Studio, No Code, facade Flow) disent a l'agent
+de ne plus appeler d'outil Convertigo ni de contourner (curl, fichiers) apres un
+tel echec, et qu'un outil appele depuis `run_typescript` est annule a 60 s du
+programme (limite de Vibe) : un outil long s'appelle seul.
+
+### Echecs identiques d'un outil (tous les runtimes)
+
+Un agent qui repete un appel en echec n'etait arrete par rien (150
+`browser_evaluate` en 5 min sur la meme erreur). Chaque `tool/update` en echec
+(Vibe, Codex, l'autre runtime de la passerelle) est compare aux autres du tour :
+meme outil, meme commande, meme erreur une fois les nombres masques. Ne comptent
+pas : `mcpLost: true`, un echec `retryable`.
+
+- au 4e echec identique : `warning` `tool_loop_noted` (`phase: "turn/loop"`,
+  `tool`, `count`, `error` coupee a 300 caracteres), `progress/message` de code
+  `tool_loop_noted`, interruption du pas de l'agent
+  (`turn/interrupt_requested`, `reason: "tool_loop"`), puis, dans le meme tour de
+  l'utilisateur, une note a l'agent (`turn/nudge`, `reason: "tool_loop"`) :
+  l'outil, l'erreur, changer l'appel ou dire a l'utilisateur ce qui bloque ;
+- ensuite, le meme echec encore (ou un autre outil qui atteint 4) : `warning`
+  `tool_loop_stopped` et le tour finit (`turn/end` ou `turn/error` du runtime) ;
+- un Stop de l'utilisateur entre les deux finit le tour : pas de note.
+
 ### Tour deja en cours (Vibe)
 
 Vibe refuse un prompt, ou un reglage (`session/set_config_option`), quand un
