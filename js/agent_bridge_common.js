@@ -3156,12 +3156,79 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     var budget = gatewayBudgetError(data);
     if (budget === null) {
-      return data;
+      return type === "stderr" ? data : providerErrorEventData(data);
     }
     if (type === "stderr") {
       return { line: "[gateway] " + GATEWAY_BUDGET_MESSAGE, code: budget.code, scope: budget.scope, retryable: false, budgetNormalized: true };
     }
     var normalized = { code: budget.code, scope: budget.scope, retryable: false, budget: budget, message: GATEWAY_BUDGET_MESSAGE, budgetNormalized: true };
+    ["requestId", "method", "provider", "phase", "turnId", "threadId", "sessionId"].forEach(function (name) {
+      if (data[name] !== null && typeof data[name] !== "undefined") {
+        normalized[name] = data[name];
+      }
+    });
+    return normalized;
+  }
+
+  // ---- Credit and errors of the model provider ----
+  // The runtime passes the provider's text through: "Client error '402 Payment Required' for url ... Out of credits. Top
+  // up...", "You're out of Vibe allowance." (Vibe -31001, data.reason usage_limit), "API error occurred: Status 402.
+  // Body: {...}" (the provider SDK). Users read them raw, with urls and bodies (feedback groups 7263f120, 091122d2,
+  // 7e04eaa0). An error event that carries one becomes {code, status, retryable, message} saying what happened and what
+  // to do: provider_credit_exhausted (402, out of credits or allowance), provider_rate_limited (429), provider_error
+  // (another 4xx, a 5xx). A key refused (401, 403, 407), a gateway budget, a model refused or a refused sign-in keep
+  // their own handling; nothing of the provider's body or url is kept.
+  var PROVIDER_CREDIT_TEXT = /out of credits|out of (?:vibe )?allowance|(?:^|[^a-z_])usage_limit(?:[^a-z_]|$)|insufficient[_ ](?:credits?|balance|funds|quota)|payment required|top up your/i;
+  var PROVIDER_STATUS_TEXT = /API error occurred:\s*Status (\d{3})|(?:Client|Server) error '(\d{3})[^']*' for url '?([^'\s]*)/i;
+  // the Convertigo MCP or another local server answering an HTTP error is no provider
+  var PROVIDER_LOCAL_URL = /^https?:\/\/(?:localhost|127\.|\[::1\])|\/convertigo\/api\//i;
+
+  // {code, status, retryable, message} of a provider's credit or error text, or null.
+  function providerErrorOf(data) {
+    if (!data || typeof data !== "object" || data.authRefusal || data.modelRefused || data.budget || data.providerNormalized === true) {
+      return null;
+    }
+    var text = gatewayErrorTexts(data, 0, []).join("\n");
+    if (!text.length) {
+      return null;
+    }
+    var found = PROVIDER_STATUS_TEXT.exec(text);
+    var status = found ? Number(found[1] || found[2]) : 0;
+    if (found && found[3] && PROVIDER_LOCAL_URL.test(found[3])) {
+      return null;
+    }
+    if (status === 401 || status === 403 || status === 407) {
+      return null;
+    }
+    if (status === 402 || PROVIDER_CREDIT_TEXT.test(text)) {
+      var reset = /\bIt resets on ([^.\n]{3,40})\./.exec(text);
+      return { code: "provider_credit_exhausted", status: status || 402, retryable: false,
+        message: "provider_credit_exhausted: The model provider's credit or allowance for this account is used up" + (reset ? " (it resets on " + trim(reset[1]) + ")" : "")
+          + ". Top up the provider account or wait for the allowance to renew, or choose another model or agent in the settings; then send the message again." };
+    }
+    if (status === 429) {
+      return { code: "provider_rate_limited", status: 429, retryable: true,
+        message: "provider_rate_limited: The model provider limits the requests of this account (status 429). Wait a minute, then send the message again." };
+    }
+    if (status >= 500 && status <= 599) {
+      return { code: "provider_error", status: status, retryable: true,
+        message: "provider_error: The model provider answered with an error (status " + status + "). Try again in a few minutes, or choose another model." };
+    }
+    if (status >= 400 && status <= 499) {
+      return { code: "provider_error", status: status, retryable: false,
+        message: "provider_error: The model provider refused the request (status " + status + "). Send the message again; if it fails again, choose another model or start a new conversation." };
+    }
+    return null;
+  }
+
+  // The data of an error event that carries a provider's credit or error text: the translated error, the turn's ids.
+  function providerErrorEventData(data) {
+    var provider = providerErrorOf(data);
+    if (provider === null) {
+      return data;
+    }
+    var normalized = { code: provider.code, status: provider.status, retryable: provider.retryable, message: provider.message,
+      error: { code: provider.code, status: provider.status, message: provider.message }, providerError: provider, providerNormalized: true };
     ["requestId", "method", "provider", "phase", "turnId", "threadId", "sessionId"].forEach(function (name) {
       if (data[name] !== null && typeof data[name] !== "undefined") {
         normalized[name] = data[name];

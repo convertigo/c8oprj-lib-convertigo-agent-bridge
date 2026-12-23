@@ -450,6 +450,27 @@ de ne plus appeler d'outil Convertigo ni de contourner (curl, fichiers) apres un
 tel echec, et qu'un outil appele depuis `run_typescript` est annule a 60 s du
 programme (limite de Vibe) : un outil long s'appelle seul.
 
+### Credit et erreurs du fournisseur du modele (tous les runtimes)
+
+Le runtime laisse passer le texte du fournisseur : `Client error '402 Payment
+Required' for url ... Out of credits`, `You're out of Vibe allowance.` (Vibe
+-31001, `data.reason: "usage_limit"`), `API error occurred: Status N. Body:
+{...}`. Un evenement d'erreur (`turn/error`, `acp/response_error`, `error`,
+`turn/failed`) qui en porte un devient `{code, status, retryable, message,
+error: {code, status, message}, providerError}` avec les ids du tour, sans corps
+ni url du fournisseur :
+
+- `provider_credit_exhausted` (402, credits ou forfait epuises ; la date de
+  renouvellement quand Vibe la donne) : recharger le compte du fournisseur,
+  attendre le renouvellement, ou choisir un autre modele ou agent ;
+- `provider_rate_limited` (429, `retryable`) : attendre une minute ;
+- `provider_error` : un 5xx (`retryable`, reessayer dans quelques minutes) ou un
+  autre 4xx (renvoyer le message, sinon changer de modele ou de conversation).
+
+Restent a leur traitement : une cle refusee (401, 403, 407), un budget de la
+passerelle (`budget_exceeded`), un modele refuse, une connexion refusee, l'erreur
+HTTP d'un serveur local (le MCP Convertigo) et les lignes `stderr`.
+
 ### Echecs identiques d'un outil (tous les runtimes)
 
 Un agent qui repete un appel en echec n'etait arrete par rien (150
