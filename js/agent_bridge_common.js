@@ -2638,22 +2638,46 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var USER_GATEWAY_KEY_PROJECT = "C8Oforms";
   var USER_GATEWAY_KEY_SEQUENCE = "APIV2_TigoUserKey";
   // the server's registration with TigoAccess (piece A3): without it C8Oforms answers not_configured, the server is not
-  // in the per-user scheme yet and keeps its shared key; once registered, never again
+  // in the per-user scheme yet and keeps its shared key; once registered, not again until the symbol is deliberately
+  // removed (userGatewayKeysSettle)
   var USER_GATEWAY_KEY_SERVER_SYMBOL = "C8Oforms.tigo.server.id";
   var USER_GATEWAY_KEY_HANDLE_PATTERN = /^lib_ConvertigoAssistant\.gatewayKey\.[A-Za-z0-9_-]{8,128}$/;
   var USER_GATEWAY_KEY_PATTERN = /^sk-[A-Za-z0-9_-]{16,256}$/;
 
-  function userGatewayKeySequenceAvailable() {
+  // What the engine says of the registration now: "on" (C8Oforms loaded with APIV2_TigoUserKey, C8Oforms.tigo.server.id
+  // set), "off" (the same C8Oforms and sequence, and a symbol table that is loaded but holds no server id: an admin
+  // removed or emptied the symbol) or "unknown" (C8Oforms or its sequence missing, being reloaded or redeployed, an
+  // empty symbol table, any read that throws). Only "off" can end the per-user mode, and only once confirmed.
+  function userGatewayKeyRegistration() {
     try {
-      var project = Engine.theApp.databaseObjectsManager.getOriginalProjectByName(USER_GATEWAY_KEY_PROJECT);
-      if (project == null || project.getSequenceByName(USER_GATEWAY_KEY_SEQUENCE) == null) {
-        return false;
+      var manager = Engine.theApp.databaseObjectsManager;
+      var project = manager.getOriginalProjectByName(USER_GATEWAY_KEY_PROJECT);
+      if (project == null) {
+        return "unknown";
       }
-      var server = Engine.theApp.databaseObjectsManager.symbolsGetValue(USER_GATEWAY_KEY_SERVER_SYMBOL);
-      return server !== null && typeof server !== "undefined" && trim(String(server)).length > 0;
-    } catch (_ignoreNoUserKeySequence) {
-      return false;
+      // getSequenceByName throws for a missing sequence on the engine: caught below, "unknown"
+      if (project.getSequenceByName(USER_GATEWAY_KEY_SEQUENCE) == null) {
+        return "unknown";
+      }
+      var server = manager.symbolsGetValue(USER_GATEWAY_KEY_SERVER_SYMBOL);
+      if (server !== null && typeof server !== "undefined" && trim(String(server)).length > 0) {
+        return "on";
+      }
+      // The engine reloads its global symbols by clearing the table and filling it again (a clear-import from the
+      // console, reloadSymbolsFromFile on a shared workspace, where a missing file gives an empty table): an empty table
+      // is a reload, never a removal. A table being filled again is caught by the confirmation.
+      var names = manager.symbolsGetNames();
+      if (names == null || Number(names.size()) <= 0) {
+        return "unknown";
+      }
+      return "off";
+    } catch (_ignoreRegistrationRead) {
+      return "unknown";
     }
+  }
+
+  function userGatewayKeySequenceAvailable() {
+    return userGatewayKeyRegistration() === "on";
   }
 
   function engineIsStudio() {
@@ -2664,10 +2688,21 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
   }
 
-  // Once seen on this engine, the per-user path stays on until the engine restarts: a C8Oforms reloaded or redeployed
-  // without APIV2_TigoUserKey for a while must not put the server key back, nor let an unconfined agent start while
-  // other agents hold their users' keys.
+  // Once seen on this engine, the per-user path stays on while the registration cannot be read for sure: a C8Oforms
+  // reloaded or redeployed without APIV2_TigoUserKey for a while, a symbol table being reloaded or a read that throws
+  // must not put the server key back, nor let an unconfined agent start while other agents hold their users' keys.
+  // Only a deliberate removal ends it (userGatewayKeysSettle). lib_ConvertigoMCP reads the same flag
+  // (js/user_key_server_policy.js), so its agent tools follow.
   var USER_GATEWAY_KEYS_SEEN = "lib_ConvertigoAgentBridge.userGatewayKeysSeen";
+  // When the registration was first read "off" while the mode was on: the removal is confirmed once every read for
+  // USER_GATEWAY_KEYS_RELEASE_CONFIRM_MS says "off" (a symbol table refilled by the engine is back within milliseconds).
+  var USER_GATEWAY_KEYS_OFF_SINCE = "lib_ConvertigoAgentBridge.userGatewayKeysOffSince";
+  var USER_GATEWAY_KEYS_RELEASE_CONFIRM_MS = 1500;
+  var USER_GATEWAY_KEYS_RELEASE_POLL_MS = 250;
+  var userGatewayKeysSleep = function (ms) {
+    Thread.sleep(ms);
+  };
+  var userGatewayKeysReleasing = false;
 
   function userGatewayKeysSeen(mark) {
     try {
@@ -2679,6 +2714,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         store.set(USER_GATEWAY_KEYS_SEEN, "true");
         return true;
       }
+      if (mark === false) {
+        store.set(USER_GATEWAY_KEYS_SEEN, "false");
+        return false;
+      }
       var value = store.get(USER_GATEWAY_KEYS_SEEN);
       return value !== null && typeof value !== "undefined" && String(value) === "true";
     } catch (_ignoreSeen) {
@@ -2686,28 +2725,127 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
   }
 
-  // A server (not the Studio) whose C8Oforms issues user keys, or did since the engine started: whatever the profile of
-  // a call, its agents must not read the No Code agents' environment.
+  // the time of the first "off" read of a removal being confirmed (0: none); reset: forget it
+  function userGatewayKeysOffSince(reset) {
+    try {
+      var store = getServerStore();
+      if (store === null) {
+        return 0;
+      }
+      if (reset === true) {
+        store.set(USER_GATEWAY_KEYS_OFF_SINCE, "");
+        return 0;
+      }
+      var since = Number(String(store.get(USER_GATEWAY_KEYS_OFF_SINCE) || ""));
+      if (since > 0) {
+        return since;
+      }
+      since = now();
+      store.set(USER_GATEWAY_KEYS_OFF_SINCE, String(since));
+      return since;
+    } catch (_ignoreOffSince) {
+      return 0;
+    }
+  }
+
+  // The processes started in per-user mode: each holds its user's key in its environment (Vibe, Claude Code on a gateway
+  // model) or runs on its rules. Before the mode ends they are stopped, as the idle sweep stops one, so that no
+  // unconfined agent started afterwards can read a key in their /proc/<pid>/environ. Their conversations go on at the next
+  // message, on the server's key (Vibe resumes its session). true when none is left.
+  function stopUserGatewayKeyAgents() {
+    var registry = getRegistry();
+    var entries = registryEntries(registry);
+    var current = now();
+    var left = 0;
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i];
+      if (!entry || entry.userGatewayKeys !== true) {
+        continue;
+      }
+      try {
+        stopSweptEntry(registry, entry, "user_gateway_keys_off", current);
+      } catch (_ignoreUserKeyAgentStop) {}
+      if (processAlive(entry.process)) {
+        left++;
+        // keep it known: the next call stops it again
+        try { registry.put(entry.handle, entry); } catch (_ignoreKeepEntry) {}
+      }
+    }
+    return left === 0;
+  }
+
+  // Whether the per-user mode is on now, for a server (not the Studio): reads the registration, marks it seen when "on",
+  // and ends the mode on a confirmed removal. The first call that reads "off" confirms it by reading again for
+  // USER_GATEWAY_KEYS_RELEASE_CONFIRM_MS (counted from the first "off" read, so a later call waits less or not at all);
+  // any other read on the way keeps the mode. Then the agents started in per-user mode are stopped and the mode ends;
+  // one that cannot be stopped keeps it on (the next call tries again). Registering again turns it on at the next read.
+  function userGatewayKeysSettle() {
+    var state = userGatewayKeyRegistration();
+    if (state === "on") {
+      userGatewayKeysOffSince(true);
+      return userGatewayKeysSeen(true);
+    }
+    if (!userGatewayKeysSeen()) {
+      return false;
+    }
+    if (state !== "off") {
+      userGatewayKeysOffSince(true);
+      return true;
+    }
+    var since = userGatewayKeysOffSince(false);
+    if (since <= 0) {
+      return true;
+    }
+    while (now() - since < USER_GATEWAY_KEYS_RELEASE_CONFIRM_MS) {
+      userGatewayKeysSleep(Math.max(1, Math.min(USER_GATEWAY_KEYS_RELEASE_POLL_MS, USER_GATEWAY_KEYS_RELEASE_CONFIRM_MS - (now() - since))));
+      state = userGatewayKeyRegistration();
+      if (state !== "off") {
+        userGatewayKeysOffSince(true);
+        return state === "on" ? userGatewayKeysSeen(true) : true;
+      }
+    }
+    if (!userGatewayKeysSeen()) {
+      // another call ended it meanwhile
+      return false;
+    }
+    // the stops below must not settle again (an event, a sweep): the mode is on until they are done
+    if (userGatewayKeysReleasing) {
+      return true;
+    }
+    var stopped = false;
+    userGatewayKeysReleasing = true;
+    try {
+      stopped = stopUserGatewayKeyAgents();
+    } finally {
+      userGatewayKeysReleasing = false;
+    }
+    if (!stopped) {
+      logConfigurationWarning("Per-user Tigo keys: the registration of this server was removed, but an agent started with a user's key could not be stopped; the per-user mode stays on");
+      return true;
+    }
+    userGatewayKeysSeen(false);
+    userGatewayKeysOffSince(true);
+    // written even in a request kept out of the logs (nolog): the administrator sees the mode end
+    logConfigurationWarning("Per-user Tigo keys: the global symbol " + USER_GATEWAY_KEY_SERVER_SYMBOL + " was removed; the per-user mode ended and the agents started with users' keys were stopped");
+    return false;
+  }
+
+  // A server (not the Studio) whose C8Oforms issues user keys, or did and whose registration cannot be read for sure:
+  // whatever the profile of a call, its agents must not read the No Code agents' environment.
   function serverUsesUserGatewayKeys() {
     if (engineIsStudio()) {
       return false;
     }
-    if (userGatewayKeySequenceAvailable()) {
-      return userGatewayKeysSeen(true);
-    }
-    return userGatewayKeysSeen(false);
+    return userGatewayKeysSettle();
   }
 
-  // true where the per-user path is the only one: a No Code session, on a server, whose C8Oforms issues user keys
-  // (or did since the engine started)
+  // true where the per-user path is the only one: a No Code session, on a server whose C8Oforms issues user keys (or
+  // did, while its removal is not confirmed)
   function userGatewayKeysOn(options) {
     if (normalizeSkillProfile(options || {}) !== "nocode" || engineIsStudio()) {
       return false;
     }
-    if (userGatewayKeySequenceAvailable()) {
-      return userGatewayKeysSeen(true);
-    }
-    return userGatewayKeysSeen(false);
+    return userGatewayKeysSettle();
   }
 
   function userGatewayKeyHandle(options) {

@@ -22,9 +22,10 @@ Bridge
 
 - **When:** a No Code session (`normalizeSkillProfile` is `nocode`) on a server (not Studio mode) whose C8Oforms
   has `APIV2_TigoUserKey` and that is registered with TigoAccess (global symbol `C8Oforms.tigo.server.id`, piece A3;
-  without it C8Oforms answers `not_configured`) (`userGatewayKeysOn`). Once seen, the mode stays on until the engine restarts
-  (`lib_ConvertigoAgentBridge.userGatewayKeysSeen`), so a C8Oforms reloaded without the sequence brings back neither
-  the server key nor unconfined agents. The Studio key-file path (TigoAccess, `agents/convertigo/llm-api-key`) is
+  without it C8Oforms answers `not_configured`) (`userGatewayKeysOn`). Once seen
+  (`lib_ConvertigoAgentBridge.userGatewayKeysSeen`), the mode stays on while the registration cannot be read for sure,
+  so a C8Oforms reloaded without the sequence brings back neither the server key nor unconfined agents. See
+  "Leaving the per-user mode" below. The Studio key-file path (TigoAccess, `agents/convertigo/llm-api-key`) is
   unchanged, and so is a No Code server whose C8Oforms never issued user keys.
 - **Who:** the handle is random (it cannot be computed from a user id). The HTTP session that obtained the key holds
   it, and a cached key is served only to that session while its user is the key's owner. A handle that comes with a
@@ -81,8 +82,8 @@ Bridge
   gateway call in the Bridge. The MCP tools that call the gateway (`image-describe`, `subagent-run`, `browser-verify`,
   `project-lint`) read the workspace key file, and they refuse No Code bearers. On a server with per-user keys, the
   two that start an agent outside the Bridge (`subagent-run`, `browser-verify`) are refused whatever the bearer,
-  WEB_ADMIN included: lib_ConvertigoMCP `js/user_key_server_policy.js` (T4b), same detection and sticky flag as
-  `serverUsesUserGatewayKeys`. They leave the tool list, a call answers `agent_isolation_unavailable`, and the
+  WEB_ADMIN included: lib_ConvertigoMCP `js/user_key_server_policy.js` (T4b), same detection and flag as
+  `serverUsesUserGatewayKeys` (it follows the Bridge when the mode ends). They leave the tool list, a call answers `agent_isolation_unavailable`, and the
   sub-agent runner refuses to start whoever calls it.
 - **Restart on a new key:** `vibeStart` and `claudeStart` compare the key fingerprint with the running entry's and
   restart the process (Vibe resumes its session), as for a new MCP token.
@@ -102,6 +103,46 @@ Bridge
   Claude Code on a gateway model, the model list and the effort probes, and image description use the same resolution
   (`convertigoGatewayApiKey`); the MCP's own readers follow the same order (lib_ConvertigoMCP `C8O.tigoServerGatewayKey`).
   The value is never logged or returned: messages name the symbol.
+
+## Leaving the per-user mode
+
+Until Bridge 0.5.0-beta.56 the mode, once seen, stayed on until the engine restarted. The Assistant decides on each call
+from the sequence and the symbol, so after an administrator removed `C8Oforms.tigo.server.id` (test-nocode, 21/12/2026)
+it sent No Code turns without a user key while the Bridge still demanded one: every send failed with
+`gateway_credential_missing` (`agent_isolation_unavailable` for Codex and Claude Code) until the engine restarted.
+
+`userGatewayKeysSettle` (behind `serverUsesUserGatewayKeys` and `userGatewayKeysOn`) reads the registration in three
+states (`userGatewayKeyRegistration`):
+
+| Read | Meaning | Effect |
+| --- | --- | --- |
+| `on` | C8Oforms loaded, `APIV2_TigoUserKey` present, the symbol set | mode on, marked seen (registering again turns it on at once) |
+| `off` | the same C8Oforms and sequence, a loaded symbol table, the symbol absent or empty | a removal, if confirmed |
+| `unknown` | C8Oforms or the sequence missing, an empty symbol table, any read that throws | mode kept as it was |
+
+- **Engine behaviour checked** (convertigo `DatabaseObjectsManager`, develop of 23/12/2026): a project being reloaded or
+  redeployed is missing from the cache, or `getSequenceByName` throws, until it is loaded again (`unknown`). The global
+  symbols are reloaded by clearing the table and filling it again (`symbolsUpdate` with `clear-import`,
+  `reloadSymbolsFromFile` of a shared workspace, which gives an empty table when the file is missing), without a lock on
+  the read side: an empty table is `unknown`, and a table being filled again can read `off` for a few milliseconds.
+- **Confirmation:** a removal counts once every read for `USER_GATEWAY_KEYS_RELEASE_CONFIRM_MS` (1.5 s, a read every
+  250 ms) from the first `off` read says `off`. The first call that reads it waits for that, once; a later call waits only
+  what is left (`lib_ConvertigoAgentBridge.userGatewayKeysOffSince`). Any other read on the way keeps the mode and
+  starts the confirmation again from zero.
+- **Agents running with a user's key:** before the mode ends, every process started in per-user mode
+  (`entry.userGatewayKeys`) is stopped as the idle sweep stops one (`stopUserGatewayKeyAgents`, reason
+  `user_gateway_keys_off`). Otherwise an unconfined agent started right after could read a key in their
+  `/proc/<pid>/environ`. Waiting for them to end instead could keep every send failing for as long as a kept-alive or
+  busy process lives. A turn running at that moment ends; the conversation goes on at its next message, on the
+  server's key (Vibe resumes its session). If a process cannot be stopped, the mode stays on and the next call tries
+  again.
+- **Log:** both outcomes are written as a warning (`Per-user Tigo keys: ...`, no user data) even inside a Tigo request
+  kept out of the logs (`logConfigurationWarning`), so the administrator who removed the symbol sees the mode end.
+- **Then** the flag is set to `false`: the Assistant's shared-key sends run, unconfined agents are allowed again, and
+  lib_ConvertigoMCP (which reads the same flag) lists `subagent-run`, `browser-verify` and `image-describe` again.
+- The Studio and a server that never had per-user keys read as before, without waiting.
+
+Tests: `tests/nocode_user_key_release.test.js`.
 
 ## Budget exhaustion
 

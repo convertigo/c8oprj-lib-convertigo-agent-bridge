@@ -1271,11 +1271,14 @@ Printed `todo({...})` calls are recognized too. After bounded nudges fail, the t
   the user's, from the masked `gatewayKeyHandle` (server memory, written by the Assistant). It goes into the process
   environment only, never into a home `.env` or the key file (`scrubGatewayKeyFromEnvFile` removes an old server key).
   Nothing falls back to the server key: a missing handle gives `gateway_credential_missing`. A new key restarts the
-  process. The mode stays on once seen, until the engine restarts. The bundle's owner must equal the call's user. A
+  process. Once seen, the mode stays on while the registration cannot be read for sure (C8Oforms or its sequence
+  missing, an empty symbol table, a read that throws); a deliberate removal of the symbol ends it without a restart, once
+  every read for 1.5 s says so and the agents started with users' keys are stopped (`userGatewayKeysSettle`). Run
+  `node --test tests/nocode_user_key_release.test.js`. The bundle's owner must equal the call's user. A
   running process keeps its key past its lifetime (by fingerprint). Events never carry the key (`redactUserGatewayKey`):
   each entry keeps the keys it was given in memory (`rememberEntryGatewayKey`, non-enumerable), so a renewed or purged
   handle changes nothing, and any `sk-` key-shaped token is masked as a floor. The Studio key file path is unchanged.
-- On a server with per-user keys (`serverUsesUserGatewayKeys`: registered, or seen since the engine started), only a
+- On a server with per-user keys (`serverUsesUserGatewayKeys`: registered, or seen and not deliberately removed), only a
   Vibe confined by Landlock under `files` or `mcp-only` runs, whatever the profile or the caller
   (`userGatewayKeyIsolationRefusal`, also checked when a process is reused). Every other agent answers
   `agent_isolation_unavailable`. `sandboxed-shell` is capped to `files` there (`engineNoCodeToolInfo`).

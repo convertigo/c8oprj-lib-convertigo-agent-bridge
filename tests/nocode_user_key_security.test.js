@@ -113,7 +113,7 @@ test("T4: on a server with per-user keys, every unconfined agent is refused, wha
   // a registered server refuses before any No Code call has ever been made
   const fresh = load();
   assert.equal(fresh.sandbox.userGatewayKeyIsolationRefusal(STUDIO_PROFILE, "vibe", null).code, "agent_isolation_unavailable");
-  // seen, then the registration disappears: still refused until the engine restarts
+  // seen, then the symbols cannot be read for sure: still refused (a confirmed removal ends it: nocode_user_key_release.test.js)
   const seen = load();
   seen.sandbox.serverUsesUserGatewayKeys();
   seen.sandbox.Engine.theApp.databaseObjectsManager.symbolsGetValue = () => null;
