@@ -27,12 +27,14 @@ const path = require("path");
 const WAIT_TOOL = "browser_wait_for";
 const MAX_WAIT_SECONDS = 30;
 const MILLISECONDS_FROM = 100;
-const TIME_NOTE = "In seconds, not milliseconds: at most " + MAX_WAIT_SECONDS + ", e.g. 2 for two seconds (not 2000).";
+const TIME_NOTE = "In seconds, not milliseconds: at most " + MAX_WAIT_SECONDS + ", e.g. 2 for two seconds (not 2000). "
+  + "Wait only for a text you expect, a few seconds; to see the page now, take browser_snapshot instead of a guessed wait.";
 const CAPTURE_TOOLS = ["browser_take_screenshot", "browser_pdf_save"];
 const NO_PAGE = "reading '_page'";
 const NO_PAGE_NOTE = "The browser of the Studio viewer cannot open a new tab: use the viewer's own page (the current tab). "
   + "If it has none (the viewer is closed, or restarting after a project reload), open the viewer again and wait until "
-  + "it is ready (c8o view, or the tool that opens the viewer), then call this tool again.";
+  + "it is ready (`mobile-builder-open` for an application of the Studio, `frontend-svelte-action` with `dev.open` in Flow, "
+  + "or `c8o view`), then call this tool again.";
 
 // `name` is `tool` or one of its namespaced names: mcp__playwright__browser_wait_for, playwright_browser_wait_for,
 // playwright.browser_wait_for...

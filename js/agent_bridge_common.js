@@ -5203,6 +5203,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   var STUDIO_FRICTION_REPORT_RULE = "- When the Convertigo MCP lists `report-create`, file with it each friction you had to work around (a missing "
     + "tool or guide, a misleading answer or error, a dead end), in one short report, then go on; never put a secret or customer data in it.";
 
+  // Playwright waits were guessed: about 90 browser_wait_for timeouts in 3 days, 4 to 30 s each, near 25 min of turns
+  // (feedback groups ef18a2d5, 1d359a3f, 2b607f70 and their siblings). A snapshot shows the page now; a wait is for a
+  // text the agent expects, short. Every home with the playwright server (Studio, Flow), whatever the runtime.
+  var PLAYWRIGHT_WAIT_RULE = "- To wait in the browser, prefer `browser_snapshot` (it shows the page now) to a guessed `browser_wait_for`: wait "
+    + "only for a text you expect, a few seconds at a time (`time` in seconds, at most 30), and take a snapshot when a wait times out instead of waiting again.";
+
   // Vibe cancels a tool called from run_typescript once the program has run its time budget (60 s, set by Vibe, not by
   // the home): project-lint, project-reload and browser_evaluate were cut that way and the agent called them again from a
   // program (feedback groups 6100cef3, f08a6972, 1760217c, 20-22/12). The MCP's guidance tells the agent one waiting call
@@ -5225,7 +5231,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // The rules the Bridge adds to the AGENTS.md of a Studio home, after what _setupVibe wrote, before the compaction rules.
   // A line that starts like one of them (its first 40 characters) is the former version of it: replaced.
   function vibeStudioBridgeRules() {
-    return [vibeProgramBudgetRule("studio"), VIBE_MCP_UNANSWERED_RULE, STUDIO_FRICTION_REPORT_RULE];
+    return [vibeProgramBudgetRule("studio"), VIBE_MCP_UNANSWERED_RULE, STUDIO_FRICTION_REPORT_RULE, PLAYWRIGHT_WAIT_RULE];
   }
 
   function ensureVibeStudioBridgeRules(vibeHome) {
@@ -6452,6 +6458,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       tigoRoleRule(false),
       STUDIO_FRICTION_REPORT_RULE,
       VIBE_PLAYWRIGHT_TOOLS_RULE,
+      PLAYWRIGHT_WAIT_RULE,
       vibeProgramBudgetRule("flow"),
       VIBE_MCP_UNANSWERED_RULE,
       AGENT_TEMP_DIR_RULE,
@@ -7462,6 +7469,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Convertigo project descriptors are MCP-owned: never read or edit `c8oProject.yaml`, `_c8oProject/**/*.yaml`, or `project.xml` to implement a project change. If a required Convertigo MCP call still fails after one targeted retry, stop and report the MCP error without changing project files.",
       tigoRoleRule(isNoCode),
       isNoCode ? "" : STUDIO_FRICTION_REPORT_RULE,
+      isNoCode ? "" : PLAYWRIGHT_WAIT_RULE,
       "- Reply to the user in their language. Keep progress updates short and factual, and never expose hidden reasoning.",
       "- When you change a project, validate the result with the available Convertigo tools before claiming completion.",
       isNoCode ? "- Keep the user-facing vocabulary no-code oriented: forms, applications, pages, fields, data sources, roles, publication, and permissions." : "",
@@ -8220,7 +8228,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // runtime, for a .cmd/.bat command on Windows (Node spawns those only through a shell), or with the global symbol
   // agentbridge.playwright.guard=false, the server starts as before. Bump the revision when the proxy changes what it
   // does: a Vibe home records it in its config intent and is written again once.
-  var PLAYWRIGHT_MCP_GUARD_REVISION = "viewer-no-page-v3";
+  var PLAYWRIGHT_MCP_GUARD_REVISION = "viewer-no-page-v4";
   var PLAYWRIGHT_MCP_GUARD_SCRIPT = "playwright-mcp-guard.cjs";
 
   function playwrightMcpGuardEnabled(options) {

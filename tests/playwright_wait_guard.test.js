@@ -57,7 +57,7 @@ test("tools/list: the time of browser_wait_for says seconds, at most 30, e.g. 2 
   const answer = JSON.stringify({ jsonrpc: "2.0", id: 7, result: { tools: [navigate, wait] } });
   const rewritten = guard.rewriteServerLine(answer);
   const tools = JSON.parse(rewritten).result.tools;
-  assert.equal(tools[1].inputSchema.properties.time.description, "In seconds, not milliseconds: at most 30, e.g. 2 for two seconds (not 2000). The time to wait in seconds, at most 30.");
+  assert.equal(tools[1].inputSchema.properties.time.description, guard.TIME_NOTE + " The time to wait in seconds, at most 30.");
   assert.match(tools[1].inputSchema.properties.time.description, /seconds.*at most 30.*e\.g\. 2 .*\(not 2000\)/);
   assert.deepEqual(tools[0], navigate);
   assert.deepEqual(tools[1].inputSchema.properties.text, wait.inputSchema.properties.text);
@@ -397,4 +397,9 @@ test("without the shipped guard, on a Windows .cmd launcher, or switched off, Pl
     assert.equal(sandbox.playwrightMcpGuardedLaunch(Object.assign(options(), { playwrightMcpGuard: false }), launch), launch);
     assert.deepEqual(Array.from(sandbox.playwrightMcpGuardedLaunch(options(), launch).args), [COPY, "--", "/usr/bin/node", "cli.js"]);
   }
+});
+
+test("the notes say to prefer a snapshot to a guessed wait, and name the tools that open the viewer", () => {
+  assert.match(guard.TIME_NOTE, /Wait only for a text you expect, a few seconds; to see the page now, take browser_snapshot instead of a guessed wait\.$/);
+  assert.match(guard.NO_PAGE_NOTE, /`mobile-builder-open` for an application of the Studio, `frontend-svelte-action` with `dev\.open` in Flow, or `c8o view`/);
 });
