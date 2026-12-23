@@ -327,7 +327,15 @@ a prouves en reussissant apres leur changement.
   ou `browser-verify`, ou dire clairement a l'utilisateur lesquels ne sont pas
   verifies et pourquoi. Une seule par message de l'utilisateur, hors du compte des
   autres relances : `turn/nudge` de raison `unproven_changes` (`items`,
-  `itemCount`) et une ligne `progress/message`.
+  `itemCount`) et une ligne `progress/message`. La meme consigne part quand la
+  reponse ne se dit pas reussie mais que le tour a agi (un appel qui change
+  quelque chose) sans rien demander a l'utilisateur (ni question, ni carte qui
+  demande) : elle commence alors par « your turn ends ».
+- Un tour qui a agi et finit avec son plan ouvert (une etape `pending` ou
+  `in_progress` de la derniere mise a jour `plan`), sans rien demander a
+  l'utilisateur, recoit une fois par message de l'utilisateur une consigne de
+  continuer ou de dire pourquoi il s'arrete : `turn/nudge` de raison `open_plan`
+  (`plan: {done, total}`), compte avec les autres relances du tour (deux au plus).
 - Qu'il ait relance ou non, un tour qui finit (son `turn/end`, arret compris) avec
   des elements restants pousse juste avant son `turn/end` un `warning`
   `{phase: "turn/proof", reason: "unverified_changes", items: [{qname, kind}]

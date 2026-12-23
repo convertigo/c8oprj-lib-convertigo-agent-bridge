@@ -16341,6 +16341,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         // What a Vibe turn-end nudge reads (see vibeTurnEndNudge): reset by each turn the user starts.
         entry.turnNudges = 0;
         entry.turnPrintedCallRetries = 0;
+        entry.turnOpenPlanNudged = false;
         entry.turnFinalText = "";
         entry.turnFinalTextOverflow = false;
         entry.turnTail = "";
@@ -17983,7 +17984,20 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     // créerai..." with no call, or after reads only, and a nudge would push the agent into changing the project.
     // A turn whose last call is a card that asks the user (MCP nocode-decision-ask, -validation-ask, -publish-ask) waits
     // for their answer: never pushed on.
-    return entry.turnActed === true && entry.turnAskedUser !== true && vibeAnnouncesNextStep(text) ? { reason: "announcement", tool: "", text: text } : null;
+    if (entry.turnActed === true && entry.turnAskedUser !== true && vibeAnnouncesNextStep(text)) {
+      return { reason: "announcement", tool: "", text: text };
+    }
+    // A turn that acted and ends with its plan still open, asking the user nothing: a client's agent stopped after 2 of
+    // its tasks and the user had to write "continue" (feedback group da24f6dc). Once per user message.
+    var openPlan = entry.turnActed === true && entry.turnAskedUser !== true && entry.turnOpenPlanNudged !== true && !vibeAsksUser(text)
+      ? vibeUnfinishedPlan(entry) : null;
+    return openPlan !== null ? { reason: "open_plan", tool: "", plan: openPlan, text: text } : null;
+  }
+
+  // The answer asks the user something: a question, or words that wait for their choice.
+  function vibeAsksUser(text) {
+    var body = trim(text);
+    return body.indexOf("?") >= 0 || VIBE_ASKS_USER.test(body);
   }
 
   function sendVibeTurnNudge(entry, message) {
@@ -18003,6 +18017,10 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         ", not an answer, so your turn ended with your plan unfinished (" + nudge.plan.done + " of " + nudge.plan.total + " steps done" +
         (nudge.plan.current ? "; current step: " + nudge.plan.current : "") + "). That tool call failed with this error: `" + nudge.error +
         "`. Fix the call (for example a field your code read from a tool result that is not there) and continue the plan. If you cannot go on, give your final answer and say what blocks you."
+      : nudge.reason === "open_plan"
+      ? "Note from the Agent Bridge: your turn ended with your plan unfinished (" + nudge.plan.done + " of " + nudge.plan.total + " steps done" +
+        (nudge.plan.current ? "; next: " + nudge.plan.current : "") + ") and no question to the user. Go on with the next step now. If you stop on " +
+        "purpose (you need the user's answer, or something blocks you), update the plan and say so to the user in one or two sentences."
       : "Note from the Agent Bridge: your last message announced a next step but made no tool call, so your turn ended. If you meant to do it, do it now with a tool call. If the user only asked for a plan or an explanation, or you need their answer, reply with one short closing sentence instead.";
     var nudged;
     try {
@@ -18013,6 +18031,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     entry.turnNudges = Number(entry.turnNudges || 0) + 1;
     if (printedCall) { entry.turnPrintedCallRetries = count; }
+    if (nudge.reason === "open_plan") { entry.turnOpenPlanNudged = true; }
     entry.turnRequestId = String(nudged.id);
     entry.turnTail = "";
     entry.turnFinalText = "";
@@ -18037,6 +18056,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       : nudge.reason === "tool_error"
       ? "Agent Bridge: the agent ended its turn on the error of " + (nudge.tool ? "`" + nudge.tool + "`" : "a tool call") + " with its plan at " +
         nudge.plan.done + "/" + nudge.plan.total + "; it was asked to fix the call and go on (" + count + "/" + max + ")."
+      : nudge.reason === "open_plan"
+      ? "Agent Bridge: the agent ended its turn with its plan at " + nudge.plan.done + "/" + nudge.plan.total + " and no question; it was asked to go on " +
+        "or say why it stops (" + count + "/" + max + ")."
       : "Agent Bridge: the agent ended its turn announcing a next step without doing it; it was asked to go on (" + count + "/" + max + ").";
     pushEvent(entry, "progress/message", { text: line, nudge: nudge.reason });
     try { log.info("(lib_ConvertigoAgentBridge) " + line + " Handle " + entry.handle + (printedCall ? "" : ", ended text: " + said)); } catch (_ignoreNudgeLog) {}
@@ -18203,15 +18225,18 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return false;
     }
     var text = vibeFinalText(entry);
-    if (!text.length || !vibeClaimsSuccess(text) || vibeSaysUnverified(text)) {
+    // A claim of success; or, since a turn that changed objects and said nothing of their proof went unnudged (feedback
+    // group 4147ed1b, "nudged: no" up to Bridge b.54), an answer of a turn that acted and asks the user nothing.
+    var claims = vibeClaimsSuccess(text);
+    if (vibeSaysUnverified(text) || !(claims || (entry.turnActed === true && entry.turnAskedUser !== true && !vibeAsksUser(text)))) {
       return false;
     }
     var items = vibeUnprovenChanges(entry);
     if (items === null || !items.length) {
       return false;
     }
-    var prompt = "Note from the Agent Bridge: your answer says the work is done, but " + items.length + " object(s) you changed in this "
-      + "turn have no proof after their last change: " + vibeProofItemsLine(items) + ". Prove them now: `requestable-execute` for a "
+    var prompt = "Note from the Agent Bridge: " + (claims ? "your answer says the work is done, but " : "your turn ends, and ") + items.length
+      + " object(s) you changed in this turn have no proof after their last change: " + vibeProofItemsLine(items) + ". Prove them now: `requestable-execute` for a "
       + "sequence or a transaction, `browser-verify` for a page. If you cannot, tell the user clearly which ones are not verified and why. "
       + "Never call them fixed, working or build OK without that proof.";
     var nudged;
@@ -19043,7 +19068,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // reads on) and its turn; the old entry pushes nothing more.
   var VIBE_ADOPTED_TURN_FIELDS = ["turnActive", "turnRequestId", "turnNudges", "turnPrintedCallRetries", "turnActed", "turnAskedUser", "turnToolCalls",
     "turnWriteRefused", "turnStartedAt", "turnMcpRestarts", "turnMcpResumes", "turnPromptBlocks", "turnPromptMessageId",
-    "turnProofNudges", "turnBrowserProofAt",
+    "turnProofNudges", "turnBrowserProofAt", "turnOpenPlanNudged",
     "planEntries", "seenToolNames", "gatewayBudgetRefusal", "gatewayBudgetProbed", "mcpConversationId"];
 
   function adoptVibeTurn(entry, old) {
