@@ -2353,6 +2353,24 @@
     };
   }
 
+  // The Assistant's key of what the Convertigo MCP lists for the user (mcpCatalogKey: "feedback:on|mcp:<version>"), as
+  // for Vibe. A process started without one listed the tools of a user without consent: "feedback:off".
+  function claudeMcpCatalogChanged(entry, options) {
+    var requested = trim(options && options.mcpCatalogKey);
+    return requested.length > 0 && (trim(entry && entry.mcpCatalogKey) || "feedback:off") !== requested;
+  }
+
+  // lib_ConvertigoMCP installed again (or reloaded) since the process started: its tools are those of the replaced MCP.
+  // Unknown on either side (the MCP being replaced, an entry of before) is no change.
+  function claudeMcpGenerationStale(entry) {
+    var started = trim(entry && entry.mcpGeneration);
+    if (!started.length) {
+      return false;
+    }
+    var current = currentMcpGeneration();
+    return current.length > 0 && current !== started;
+  }
+
   C8O.agentBridge.claudeStart = function (options) {
     var operationStartedAt = now();
     options = optionsWithRequestFallbacks(options || {});
@@ -2403,18 +2421,27 @@
       // the Legacy c8o of a yaml conversation lives in the process environment (C8O_CONFIG, PATH, no other token):
       // taking it or leaving it restarts
       var legacyCliChanged = claudeLegacyCliMode(options) !== (existing.legacyCli === true);
-      if (legacyCliChanged || mcpTokenChanged || revealModeChanged || modelChanged || effortChanged || readOnlyChanged || viewerChanged || gatewayKeyChanged) {
+      // What the Convertigo MCP lists for this user (the Assistant's key: report-create comes and goes with the user's
+      // consent to send feedback), or lib_ConvertigoMCP installed again since the process started: the process reads
+      // its tool list once, when it starts, as Vibe does.
+      var catalogChanged = claudeMcpCatalogChanged(existing, options);
+      var mcpGenerationChanged = claudeMcpGenerationStale(existing);
+      if (catalogChanged || mcpGenerationChanged
+          || legacyCliChanged || mcpTokenChanged || revealModeChanged || modelChanged || effortChanged || readOnlyChanged || viewerChanged || gatewayKeyChanged) {
         pushEvent(existing, "warning", {
           message: mcpTokenChanged
             ? "Claude Code must restart to renew its managed Convertigo MCP authorization."
             : legacyCliChanged ? "Claude Code must restart to update the c8o command of the conversation's edit profile."
+            : mcpGenerationChanged ? "The agent restarts on this conversation to read the Convertigo MCP installed since it started."
+            : catalogChanged ? "The agent restarts on this conversation to read the updated Convertigo MCP tool list."
             : (revealModeChanged ? "Claude Code must restart to update Convertigo reveal mode."
               : (viewerChanged ? "Claude Code must restart to refresh the managed Playwright MCP viewer endpoint."
                 : (readOnlyChanged ? "Claude Code must restart to apply the Studio's read-only mode to its file and shell tools."
                   : (gatewayKeyChanged && !modelChanged && !effortChanged ? "Claude Code restarts with the current Tigo key."
                     : "Claude Code must restart to apply the requested model or effort.")))),
           provider: "claude",
-          reason: mcpTokenChanged ? "mcp_token_renewed" : legacyCliChanged ? "legacy_cli_changed" : (revealModeChanged ? "reveal_mode_changed" : (viewerChanged ? "playwright_endpoint_changed" : (readOnlyChanged ? "read_only_changed"
+          reason: mcpTokenChanged ? "mcp_token_renewed" : legacyCliChanged ? "legacy_cli_changed"
+            : mcpGenerationChanged ? "mcp_generation_changed" : catalogChanged ? "mcp_catalog_changed" : (revealModeChanged ? "reveal_mode_changed" : (viewerChanged ? "playwright_endpoint_changed" : (readOnlyChanged ? "read_only_changed"
             : (gatewayKeyChanged && !modelChanged && !effortChanged ? "gateway_key_changed" : "model_changed")))),
           previousEndpoint: activePlaywrightCdpEndpoint,
           requestedEndpoint: requestedPlaywrightCdpEndpoint
@@ -2554,6 +2581,9 @@
     entry.mcpBearerTokenHandle = trim(options.mcpBearerTokenHandle);
     entry.mcpBearerTokenFingerprint = mcpBearerTokenFingerprint(options);
     entry.mcpLeaseTokenId = managedMcpTokenId(options);
+    // the tool list the process reads when it starts: a change restarts it (claudeMcpCatalogChanged, claudeMcpGenerationStale)
+    entry.mcpCatalogKey = trim(options.mcpCatalogKey);
+    entry.mcpGeneration = currentMcpGeneration();
     entry.gatewayKeyFingerprint = userGatewayKey.fingerprint;
     entry.gatewayKeyHandle = userGatewayKey.handle;
     entry.userGatewayKeys = userGatewayKey.on;
@@ -2692,6 +2722,7 @@
     restartOptions.editProfile = trim(options.editProfile) || entry.editProfile || "";
     restartOptions.mcpEndpoint = entry.mcpEndpoint;
     restartOptions.mcpBearerTokenHandle = entry.mcpBearerTokenHandle;
+    restartOptions.mcpCatalogKey = trim(options.mcpCatalogKey) || entry.mcpCatalogKey || "";
     restartOptions.nocodeMcpTokenHandle = entry.nocodeMcpTokenHandle;
     restartOptions.gatewayKeyHandle = trim(options.gatewayKeyHandle) || entry.gatewayKeyHandle || "";
     restartOptions.agentRevealMode = entry.convertigoRevealMode === true ? "true" : "false";
@@ -2753,6 +2784,10 @@
       restartReason = "effort_changed";
     } else if (studioReadOnlyProfile(entry.skillProfile) !== (entry.studioReadOnly === true)) {
       restartReason = "read_only_changed";
+    } else if (claudeMcpGenerationStale(entry)) {
+      restartReason = "mcp_generation_changed";
+    } else if (claudeMcpCatalogChanged(entry, options)) {
+      restartReason = "mcp_catalog_changed";
     }
     entry.convertigoRevealMode = revealModeEnabled(options, entry);
     try {
@@ -3465,12 +3500,37 @@
       }
     }
     var isError = message.is_error === true || (subtype.length && subtype !== "success");
+    // A turn the user (or the Bridge) interrupted ends on a result that is no success (error_during_execution): it is
+    // a stopped turn, as for the other runtimes, not a failed one (feedback group 4d91e895).
+    if (isError && entry.turnInterrupted === true && !claudeLooksLikeAuthenticationError(text)) {
+      var stoppedText = String(entry.claudePendingNarration || "");
+      entry.claudePendingNarration = "";
+      entry.claudeTurnCommand = "";
+      if (trim(stoppedText).length) {
+        pushEvent(entry, "answer/chunk", { text: stoppedText, phase: "final_answer", source: "result", provider: "claude" });
+      }
+      entry.claudeTurnEnded = true;
+      entry.status = "completed";
+      entry.phase = "completed";
+      pushEvent(entry, "turn/end", {
+        provider: "claude",
+        sessionId: entry.sessionId,
+        subtype: subtype,
+        interrupted: true,
+        result: { stopReason: "cancelled" },
+        durationMs: Number(message.duration_ms || 0),
+        numTurns: Number(message.num_turns || 0)
+      });
+      return;
+    }
     if (isError || claudeLooksLikeAuthenticationError(text)) {
       entry.status = "error";
       entry.phase = "error";
       entry.lastError = text.length ? text : subtype;
       pushEvent(entry, "turn/error", {
-        error: { subtype: subtype || "error", message: text },
+        // the subtype stays readable apart from the text: error_max_turns, error_during_execution...
+        error: { code: subtype || "error", subtype: subtype || "error", message: text },
+        subtype: subtype || "error",
         message: text.length ? text : ("Claude Code turn failed: " + subtype),
         authentication: claudeLooksLikeAuthenticationError(text),
         provider: "claude"

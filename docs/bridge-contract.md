@@ -200,6 +200,20 @@ modele, l'effort, le mode reveal ou le jeton MCP change. L'id de session Claude
 est expose dans `state.sessionId` et repris par l'Assistant comme
 `externalSessionId`.
 
+Il redemarre aussi, sur la meme session, quand la cle de catalogue MCP de
+l'Assistant change (`mcpCatalogKey`, `feedback:on|mcp:<version>` : `report-create`
+apparait quand l'utilisateur accepte d'envoyer ses retours ; un process demarre
+sans cle vaut `feedback:off`) ou quand lib_ConvertigoMCP a ete reinstalle depuis
+son demarrage (`warning` `mcp_catalog_changed` ou `mcp_generation_changed`), au
+demarrage comme au prompt. `agent_claude_start` n'a pas de variable pour la cle :
+l'Assistant l'envoie comme parametre de requete, lu par les replis du Bridge.
+
+Un tour interrompu (Stop, ou le Bridge pour des echecs identiques) finit sur un
+`result` qui n'est pas un succes (`error_during_execution`) : c'est un `turn/end`
+avec `interrupted: true`, `subtype` et `result.stopReason: "cancelled"`, jamais un
+`turn/error`. Un vrai echec garde son `turn/error`, avec le sous-type lisible a
+part du texte (`error.code`, `error.subtype`, `subtype`).
+
 ## Semantique des evenements
 
 Chaque evenement contient :

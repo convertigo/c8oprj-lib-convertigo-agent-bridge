@@ -3732,6 +3732,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "checkUpdates", "refreshUpdateCheck", "refreshModelCatalog", "refreshProviderSettings", "updateCheckTimeoutMs", "updateCheckCacheMs", "runtimePresenceOnly",
       "codexRuntimeMode", "codexProtocol",
       "agentRevealMode", "convertigoRevealMode", "uiRevealMode", "revealMode",
+      // what the MCP lists for the user: agent_claude_start has no variable for it, the request carries it
+      "mcpCatalogKey",
       "nocodeMcpToken", "noCodeMcpToken", "mcpBearerToken",
       "nocodeMcpTokenHandle", "noCodeMcpTokenHandle", "mcpBearerTokenHandle", "gatewayKeyHandle",
       "browserDebugUrl", "browserDevToolsJsonUrl", "browserDevToolsWebSocketUrl",
