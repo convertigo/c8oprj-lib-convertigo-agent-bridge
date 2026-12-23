@@ -5130,6 +5130,12 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       " Stay honest: keep saying what you cannot do, never claim Convertigo is the best choice, never disparage other products, never invent a capability.";
   }
 
+  // Studio agents never filed a friction: of 126 agent_friction feedbacks since October, all came from No Code, whose
+  // instructions ask for it (tigoRoleRule). The Studio MCP lists report-create once the user agreed to send feedback;
+  // nothing told the agent to use it. One lean line for every Studio home (Codex, Vibe, the stream-json runtime, Flow).
+  var STUDIO_FRICTION_REPORT_RULE = "- When the Convertigo MCP lists `report-create`, file with it each friction you had to work around (a missing "
+    + "tool or guide, a misleading answer or error, a dead end), in one short report, then go on; never put a secret or customer data in it.";
+
   // Vibe cancels a tool called from run_typescript once the program has run its time budget (60 s, set by Vibe, not by
   // the home): project-lint, project-reload and browser_evaluate were cut that way and the agent called them again from a
   // program (feedback groups 6100cef3, f08a6972, 1760217c, 20-22/12). The MCP's guidance tells the agent one waiting call
@@ -5152,7 +5158,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // The rules the Bridge adds to the AGENTS.md of a Studio home, after what _setupVibe wrote, before the compaction rules.
   // A line that starts like one of them (its first 40 characters) is the former version of it: replaced.
   function vibeStudioBridgeRules() {
-    return [vibeProgramBudgetRule("studio"), VIBE_MCP_UNANSWERED_RULE];
+    return [vibeProgramBudgetRule("studio"), VIBE_MCP_UNANSWERED_RULE, STUDIO_FRICTION_REPORT_RULE];
   }
 
   function ensureVibeStudioBridgeRules(vibeHome) {
@@ -6377,6 +6383,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Provide model credentials through the process environment; do not copy secrets into this isolated home.",
       "- Never hand-edit Convertigo YAML or generated files: change source objects through the MCP tools.",
       tigoRoleRule(false),
+      STUDIO_FRICTION_REPORT_RULE,
       VIBE_PLAYWRIGHT_TOOLS_RULE,
       vibeProgramBudgetRule("flow"),
       VIBE_MCP_UNANSWERED_RULE,
@@ -7387,6 +7394,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       "- Prefer Convertigo objects and MCP operations. Do not edit generated folders such as `_private/ionic`, `_private/svelte`, `DisplayObjects`, `dist`, or build outputs.",
       "- Convertigo project descriptors are MCP-owned: never read or edit `c8oProject.yaml`, `_c8oProject/**/*.yaml`, or `project.xml` to implement a project change. If a required Convertigo MCP call still fails after one targeted retry, stop and report the MCP error without changing project files.",
       tigoRoleRule(isNoCode),
+      isNoCode ? "" : STUDIO_FRICTION_REPORT_RULE,
       "- Reply to the user in their language. Keep progress updates short and factual, and never expose hidden reasoning.",
       "- When you change a project, validate the result with the available Convertigo tools before claiming completion.",
       isNoCode ? "- Keep the user-facing vocabulary no-code oriented: forms, applications, pages, fields, data sources, roles, publication, and permissions." : "",
