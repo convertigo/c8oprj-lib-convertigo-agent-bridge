@@ -252,3 +252,35 @@ test("the other runtimes give the arguments too: the call's input, the command, 
   const specific = (selector) => sandbox.toolLoopFailureOf({ status: "failed", toolName: "browser_click", input: { selector }, detail: "Timeout 5000ms exceeded" });
   assert.equal(specific("#a").key, specific("#b").key);
 });
+
+// A shell command that fails is reported as completed by Vibe 3.2.8 ---------------------------------------------------
+
+test("Vibe 3.2.8 reports a shell command that exits 1 as completed, with no exit code: the Bridge counts no failure (limit)", () => {
+  // Recorded on vibe-acp 3.2.8 behind a fake model: `cat /nexiste/pas` ten times. The model got `returncode: 1`; the ACP
+  // update says `completed` and its rawOutput is {stdout, stderr, output, truncated}.
+  const lines = fs.readFileSync(path.join(root, "tests/fixtures/vibe-3.2.8-shell-exit-1.ndjson"), "utf8").split("\n").filter(Boolean);
+  const finals = lines.map((line) => JSON.parse(line).params.update).filter((u) => u.sessionUpdate === "tool_call_update" && u.status !== "in_progress");
+  assert.equal(finals.length, 10);
+  finals.forEach((u) => {
+    assert.equal(u.status, "completed");
+    assert.deepEqual(Object.keys(u.rawOutput).sort(), ["output", "stderr", "stdout", "truncated"]);
+  });
+  const entry = vibeTurn();
+  play(entry, lines);
+  assert.deepEqual(reasons(entry).filter((r) => /^tool_loop/.test(r)), []);
+  assert.equal(sent(entry).filter((m) => m.method === "session/cancel").length, 0);
+});
+
+test("a command that succeeds resets the failures of the same command only", () => {
+  const entry = vibeTurn();
+  const build = () => vibeCall("bash: npm run build", false, "Command failed with exit code 1", { command: "npm run build" });
+  const other = () => vibeCall("bash: echo ready", true, "", { command: "echo ready" });
+  play(entry, [...build(), ...build(), ...build(), ...other()]);
+  play(entry, build());
+  assert.deepEqual(reasons(entry), ["tool_loop_noted"], "another command's success left the count of the build");
+  const again = vibeTurn();
+  play(again, [...build(), ...build(), ...build()]);
+  play(again, vibeCall("bash: npm run build", true, "", { command: "npm run build" }));
+  play(again, build());
+  assert.deepEqual(reasons(again).filter((r) => /^tool_loop/.test(r)), [], "the same command's success reset it");
+});

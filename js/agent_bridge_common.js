@@ -16719,8 +16719,19 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       return null;
     }
     var toolKey = tool.toLowerCase().replace(/^mcp__?[a-z0-9_-]+?(?:__|\.)/, "");
+    var callArgs = function () {
+      var found = "";
+      if (item !== null) {
+        found = toolLoopArgs(item.type === "commandExecution" ? item.command : (item.arguments || item.input || null));
+      }
+      return found || toolLoopArgs(data.input) || (entry && entry.toolCallInputs && callId.length ? trim(entry.toolCallInputs[callId]) : "")
+        || toolLoopArgs(data.update && (data.update.rawInput || data.update.raw_input));
+    };
+    var argumentTool = TOOL_LOOP_ARGUMENT_TOOLS.test(toolKey);
     if (!failed) {
-      return { tool: tool, toolKey: toolKey, failed: false };
+      // A command that succeeds says nothing of another command: only its own failures are reset. Vibe 3.2.8 also
+      // reports a shell command that exits non-zero as completed (no exit code in the ACP event).
+      return { tool: tool, toolKey: toolKey, failed: false, prefix: toolKey + "\n" + (argumentTool ? callArgs() + "\n" : "") };
     }
     var error = "";
     if (data.failure) {
@@ -16734,14 +16745,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     error = trim(String(error).replace(/\s+/g, " "));
     var said = error.length > TOOL_LOOP_ERROR_MAX ? error.substring(0, TOOL_LOOP_ERROR_MAX) + "..." : error;
     var signature = error.toLowerCase().replace(/[0-9]+/g, "N").substring(0, TOOL_LOOP_ERROR_MAX);
-    var args = "";
-    if (TOOL_LOOP_ARGUMENT_TOOLS.test(toolKey) || TOOL_LOOP_GENERIC_ERROR.test(signature)) {
-      if (item !== null) {
-        args = toolLoopArgs(item.type === "commandExecution" ? item.command : (item.arguments || item.input || null));
-      }
-      args = args || toolLoopArgs(data.input) || (entry && entry.toolCallInputs && callId.length ? trim(entry.toolCallInputs[callId]) : "")
-        || toolLoopArgs(data.update && (data.update.rawInput || data.update.raw_input));
-    }
+    var args = argumentTool || TOOL_LOOP_GENERIC_ERROR.test(signature) ? callArgs() : "";
     return { tool: tool, toolKey: toolKey, failed: true, error: said, key: toolKey + "\n" + args + "\n" + signature };
   }
 
@@ -16756,7 +16760,8 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return protocol === "acp" || protocol === "codex-app-server" || protocol === "claude-stream-json";
   }
 
-  // Every finished tool call of a running turn: a success of a tool resets its counts and lifts its note.
+  // Every finished tool call of a running turn: a success of a tool resets its counts and lifts its note; a success of a
+  // tool keyed by its arguments (a shell, run_typescript, a search) resets the failures of the same call only.
   function noteToolLoopUpdate(entry, data) {
     var call = toolLoopCallOf(data, entry);
     if (call === null) {
@@ -16767,7 +16772,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       if (!loop || loop.stopped) {
         return;
       }
-      var prefix = call.toolKey + "\n";
+      var prefix = call.prefix;
       for (var key in loop.counts) {
         if (Object.prototype.hasOwnProperty.call(loop.counts, key) && key.indexOf(prefix) === 0) {
           delete loop.counts[key];

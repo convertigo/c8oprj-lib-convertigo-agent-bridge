@@ -488,6 +488,21 @@ Codex dans l'item (`command`, `arguments`) ; un runtime qui n'en donne pas est
 compte sur son erreur seule. Ne comptent pas : `mcpLost: true`, un echec
 `retryable`.
 
+Pour un outil cle par ses arguments (shell, `run_typescript`, recherche), une
+reussite ne remet a zero que les echecs du meme appel : `echo ok` qui reussit
+n'efface pas les echecs de `npm run build`.
+
+Limite (Vibe 3.2.8, verifie le 23/12 sur `vibe-acp` derriere un faux modele) :
+une commande shell qui sort avec un code non nul arrive `completed`, et son
+`rawOutput` vaut `{stdout, stderr, output, truncated}`, sans code de sortie ni
+marque d'echec. Le code n'existe que dans ce que recoit le modele
+(`returncode`), dans le journal de session (`tool_succeeded`,
+`structured_content.returncode`) et pour les hooks `post_tool`
+(`tool_output.returncode`). Le Bridge ne devine pas l'echec a partir du texte :
+`cat /nexiste/pas` repete n'est ni note ni arrete
+(`tests/fixtures/vibe-3.2.8-shell-exit-1.ndjson`). Seuls les echecs que Vibe
+marque `failed` comptent pour le shell.
+
 - au 4e echec identique : `warning` `tool_loop_noted` (`phase: "turn/loop"`,
   `tool`, `count`, `error` coupee a 300 caracteres), `progress/message` de code
   `tool_loop_noted`, interruption du pas de l'agent
