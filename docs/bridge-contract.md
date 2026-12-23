@@ -475,18 +475,25 @@ HTTP d'un serveur local (le MCP Convertigo) et les lignes `stderr`.
 
 Un agent qui repete un appel en echec n'etait arrete par rien (150
 `browser_evaluate` en 5 min sur la meme erreur). Chaque `tool/update` en echec
-(Vibe, Codex, l'autre runtime de la passerelle) est compare aux autres du tour :
-meme outil, meme erreur une fois les nombres masques, sans reussite de cet outil
-entre les deux. Une reussite de l'outil remet ses comptes a zero et leve sa note
-(un long tour dont les editions reussissent pour la plupart n'est pas une
-boucle). Quand l'erreur ne dit rien de l'appel (code de sortie, `The provided
-tool call failed`, rien trouve) ou que l'outil execute du code ou une commande
-(`run_typescript`, un shell, une recherche), les arguments de l'appel entrent
-dans la cle : des appels differents qui echouent pareil ne sont pas une boucle.
-Vibe les donne avec son `tool_call` (`rawInput`), l'autre runtime avec l'appel,
-Codex dans l'item (`command`, `arguments`) ; un runtime qui n'en donne pas est
-compte sur son erreur seule. Ne comptent pas : `mcpLost: true`, un echec
-`retryable`.
+(Vibe, Codex, l'autre runtime de la passerelle) est compare aux autres du tour,
+sans reussite de cet outil entre les deux, de deux facons :
+
+- le meme appel : meme outil, memes arguments, meme erreur. Dans l'erreur, les
+  horodatages, durees, numeros de ligne et autres nombres isoles sont masques ;
+  un nombre colle a un nom (`client1`, `step_2`) reste, il fait partie du nom ;
+- un appel semblable : meme outil, erreur semblable une fois tous les nombres
+  masques, arguments differents (un autre `old_string` sur le meme fichier, un
+  autre selecteur, `client1` puis `client2`). Une erreur qui ne dit rien de
+  l'appel (code de sortie, `The provided tool call failed`, rien trouve) n'a pas
+  d'appels semblables : 30 commandes differentes qui sortent en code 1 ne sont
+  pas une boucle.
+
+Les arguments viennent du `tool_call` de Vibe (`rawInput`), de l'appel de
+l'autre runtime, de l'item de Codex (`command`, `arguments`) ; un runtime qui
+n'en donne pas est compte sur son erreur seule. Une reussite de l'outil remet
+ses comptes a zero et leve sa note (un long tour dont les editions reussissent
+pour la plupart n'est pas une boucle). Ne comptent pas : `mcpLost: true`, un
+echec `retryable`.
 
 Pour un outil cle par ses arguments (shell, `run_typescript`, recherche), une
 reussite ne remet a zero que les echecs du meme appel : `echo ok` qui reussit
@@ -503,14 +510,18 @@ marque d'echec. Le code n'existe que dans ce que recoit le modele
 (`tests/fixtures/vibe-3.2.8-shell-exit-1.ndjson`). Seuls les echecs que Vibe
 marque `failed` comptent pour le shell.
 
-- au 4e echec identique : `warning` `tool_loop_noted` (`phase: "turn/loop"`,
-  `tool`, `count`, `error` coupee a 300 caracteres), `progress/message` de code
+- au 4e echec du meme appel, ou au 4e echec semblable de suite :
+  `warning` `tool_loop_noted` (`phase: "turn/loop"`, `tool`, `count` le nombre
+  d'echecs compte, `error` coupee a 300 caracteres, et `variedArguments: true`
+  quand les arguments changeaient d'un echec a l'autre), `progress/message` de code
   `tool_loop_noted`, interruption du pas de l'agent
   (`turn/interrupt_requested`, `reason: "tool_loop"`), puis, dans le meme tour de
   l'utilisateur, une note a l'agent (`turn/nudge`, `reason: "tool_loop"`) :
   l'outil, l'erreur, changer l'appel ou dire a l'utilisateur ce qui bloque ;
-- ensuite, le meme echec encore (ou un autre outil qui atteint 4) : `warning`
+- ensuite, le meme appel en echec encore (ou un autre appel qui atteint 4), ou
+  le 8e echec semblable de suite (`variedArguments: true`, `count` 8) : `warning`
   `tool_loop_stopped` et le tour finit (`turn/end` ou `turn/error` du runtime) ;
+  la note du `turn/nudge` porte aussi `variedArguments` dans ce cas ;
   une note levee par une reussite peut revenir, deux fois par message au plus,
   puis la boucle suivante arrete le tour ;
 - un Stop de l'utilisateur entre les deux finit le tour : pas de note.

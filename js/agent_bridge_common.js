@@ -16632,6 +16632,9 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
   // or that the runtime calls retryable (the MCP being redeployed) does not count.
   var TOOL_LOOP_NOTE_AT = 4;
   var TOOL_LOOP_NOTES_MAX = 2;
+  // Failures of a tool in a row with a similar error but other arguments each time (another selector, another old_string,
+  // another name): noted at TOOL_LOOP_NOTE_AT, stopped at TOOL_LOOP_VARIED_STOP_AT only.
+  var TOOL_LOOP_VARIED_STOP_AT = 8;
   var TOOL_LOOP_ERROR_MAX = 300;
   var TOOL_LOOP_ARGS_MAX = 4000;
   // Tools whose failure depends on what they are given: code, a command, a search.
@@ -16744,9 +16747,27 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     }
     error = trim(String(error).replace(/\s+/g, " "));
     var said = error.length > TOOL_LOOP_ERROR_MAX ? error.substring(0, TOOL_LOOP_ERROR_MAX) + "..." : error;
-    var signature = error.toLowerCase().replace(/[0-9]+/g, "N").substring(0, TOOL_LOOP_ERROR_MAX);
-    var args = argumentTool || TOOL_LOOP_GENERIC_ERROR.test(signature) ? callArgs() : "";
-    return { tool: tool, toolKey: toolKey, failed: true, error: said, key: toolKey + "\n" + args + "\n" + signature };
+    var signature = toolLoopSignature(error, true);
+    var generic = TOOL_LOOP_GENERIC_ERROR.test(signature);
+    return {
+      tool: tool,
+      toolKey: toolKey,
+      failed: true,
+      error: said,
+      // the same call failing the same way
+      key: toolKey + "\n" + callArgs() + "\n" + signature,
+      // any call of the tool failing a similar way; an error that says nothing of the call has none
+      looseKey: generic ? "" : toolKey + "\n" + toolLoopSignature(error, false)
+    };
+  }
+
+  // An error with what changes from a call to the next masked: timestamps, durations, line numbers, sizes. A number written
+  // against a name (client1, step_2) is part of the name when `keepNames`; else every number is masked.
+  function toolLoopSignature(error, keepNames) {
+    var text = String(error || "").toLowerCase()
+      .replace(/[0-9]{4}-[0-9]{2}-[0-9]{2}[t ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:z|[+-][0-9]{2}:?[0-9]{2})?/g, "N");
+    text = keepNames ? text.replace(/(^|[^a-z0-9_])[0-9]+(?:[.,][0-9]+)*/g, "$1N") : text.replace(/[0-9]+/g, "N");
+    return text.substring(0, TOOL_LOOP_ERROR_MAX);
   }
 
   function toolLoopFailureOf(data, entry) {
@@ -16773,13 +16794,22 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         return;
       }
       var prefix = call.prefix;
-      for (var key in loop.counts) {
+      var key;
+      for (key in loop.counts) {
         if (Object.prototype.hasOwnProperty.call(loop.counts, key) && key.indexOf(prefix) === 0) {
           delete loop.counts[key];
         }
       }
-      if (loop.noted.indexOf(prefix) === 0) {
+      // any success of the tool ends a run of similar failures of it
+      var toolPrefix = call.toolKey + "\n";
+      for (key in loop.loose) {
+        if (Object.prototype.hasOwnProperty.call(loop.loose, key) && key.indexOf(toolPrefix) === 0) {
+          delete loop.loose[key];
+        }
+      }
+      if ((loop.noted.length && loop.noted.indexOf(prefix) === 0) || (loop.notedLoose.length && loop.notedLoose.indexOf(toolPrefix) === 0)) {
         loop.noted = "";
+        loop.notedLoose = "";
       }
       return;
     }
@@ -16793,37 +16823,63 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     if (!failure) {
       return;
     }
-    var loop = entry.toolLoop || (entry.toolLoop = { counts: {}, noted: "", noteDue: false, stopped: false, note: null, notes: 0 });
+    var loop = entry.toolLoop || (entry.toolLoop = { counts: {}, loose: {}, noted: "", notedLoose: "", noteDue: false, stopped: false, note: null, notes: 0 });
     if (loop.stopped) {
       return;
     }
     var count = Number(loop.counts[failure.key] || 0) + 1;
     loop.counts[failure.key] = count;
-    var repeated = loop.noted.length && (loop.noted === failure.key || count >= TOOL_LOOP_NOTE_AT);
-    if (!repeated && count !== TOOL_LOOP_NOTE_AT) {
+    var similar = 0;
+    if (failure.looseKey) {
+      similar = Number(loop.loose[failure.looseKey] || 0) + 1;
+      loop.loose[failure.looseKey] = similar;
+    }
+    var noted = loop.noted.length > 0 || loop.notedLoose.length > 0;
+    var exactLoop = count >= TOOL_LOOP_NOTE_AT && (noted || count === TOOL_LOOP_NOTE_AT);
+    var exactStop = noted && (loop.noted === failure.key || count >= TOOL_LOOP_NOTE_AT);
+    var variedStop = similar >= TOOL_LOOP_VARIED_STOP_AT;
+    var variedNote = !noted && similar === TOOL_LOOP_NOTE_AT;
+    if (!exactLoop && !exactStop && !variedStop && !variedNote) {
       return;
     }
-    var stop = repeated || !toolLoopCanNote(entry) || Number(loop.notes || 0) >= TOOL_LOOP_NOTES_MAX;
-    var line = "Agent Bridge: `" + failure.tool + "` failed " + count + " times in this turn with the same error; "
+    var varied = !exactLoop && !exactStop;
+    var shown = varied ? similar : count;
+    var stop = exactStop || variedStop
+      || (exactLoop && (!toolLoopCanNote(entry) || Number(loop.notes || 0) >= TOOL_LOOP_NOTES_MAX))
+      || (variedNote && Number(loop.notes || 0) >= TOOL_LOOP_NOTES_MAX);
+    if (variedNote && !stop && !toolLoopCanNote(entry)) {
+      return;
+    }
+    var line = "Agent Bridge: `" + failure.tool + "` failed " + shown + " times in this turn with "
+      + (varied ? "a similar error, with other arguments each time; " : "the same error; ")
       + (stop ? "the turn was stopped." : "the agent was stopped and told to change its approach.");
-    pushEvent(entry, "warning", {
+    var warning = {
       phase: "turn/loop",
       reason: stop ? "tool_loop_stopped" : "tool_loop_noted",
       tool: failure.tool,
-      count: count,
+      count: shown,
       error: failure.error,
-      message: stop
-        ? "The agent called `" + failure.tool + "` again with the same failure after it was told not to: the Bridge stopped the turn. Ask it to try another way, or check what the error says."
-        : "The agent got the same failure from `" + failure.tool + "` " + count + " times: the Bridge stopped it and asked it to change its approach or tell you what blocks."
-    });
+      message: varied
+        ? (stop
+          ? "The agent got a similar failure from `" + failure.tool + "` " + shown + " times in a row, with other arguments each time: the Bridge stopped the turn. Ask it to try another way, or check what the error says."
+          : "The agent got a similar failure from `" + failure.tool + "` " + shown + " times in a row, with other arguments each time: the Bridge stopped it and asked it to change its approach or tell you what blocks.")
+        : (stop
+          ? "The agent called `" + failure.tool + "` again with the same failure after it was told not to: the Bridge stopped the turn. Ask it to try another way, or check what the error says."
+          : "The agent got the same failure from `" + failure.tool + "` " + shown + " times: the Bridge stopped it and asked it to change its approach or tell you what blocks.")
+    };
+    if (varied) {
+      warning.variedArguments = true;
+    }
+    pushEvent(entry, "warning", warning);
     pushEvent(entry, "progress/message", { code: stop ? "tool_loop_stopped" : "tool_loop_noted", text: line });
     if (stop) {
       loop.stopped = true;
       loop.noteDue = false;
     } else {
-      loop.noted = failure.key;
+      loop.noted = varied ? "" : failure.key;
+      loop.notedLoose = varied ? failure.looseKey : "";
       loop.noteDue = true;
-      loop.note = failure;
+      loop.note = { tool: failure.tool, error: failure.error, count: shown, varied: varied };
       loop.notes = Number(loop.notes || 0) + 1;
     }
     try { log.info("(lib_ConvertigoAgentBridge) " + line + " Handle " + entry.handle); } catch (_ignoreLoopLog) {}
@@ -16845,8 +16901,19 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     loop.noteDue = false;
     // the turn goes on: what the end of a turn reads must not take it for a stopped one
     entry.turnInterrupted = false;
-    pushEvent(entry, "turn/nudge", { reason: "tool_loop", tool: loop.note.tool, count: TOOL_LOOP_NOTE_AT });
-    return "Note from the Agent Bridge: `" + loop.note.tool + "` failed " + TOOL_LOOP_NOTE_AT + " times in this turn with the same "
+    var nudge = { reason: "tool_loop", tool: loop.note.tool, count: loop.note.count || TOOL_LOOP_NOTE_AT };
+    if (loop.note.varied) {
+      nudge.variedArguments = true;
+    }
+    pushEvent(entry, "turn/nudge", nudge);
+    if (loop.note.varied) {
+      return "Note from the Agent Bridge: `" + loop.note.tool + "` failed " + nudge.count + " times in a row in this turn with a "
+        + "similar error, with other arguments each time, so the Bridge stopped your last step: `" + loop.note.error.replace(/`/g, "'")
+        + "`. Changing a detail of the call does not fix it, and if it keeps failing that way your turn ends. Read the error and check "
+        + "your premise (the file's current content, the names that exist, what the tool accepts) before calling it again, or take "
+        + "another approach; if nothing you can do fixes it, tell the user what blocks and stop.";
+    }
+    return "Note from the Agent Bridge: `" + loop.note.tool + "` failed " + nudge.count + " times in this turn with the same "
       + "error, so the Bridge stopped your last step: `" + loop.note.error.replace(/`/g, "'") + "`. Calling it again the same way gives "
       + "the same error, and the next identical failure ends your turn. Read the error, then change the call (its arguments, the "
       + "selector, the order of your steps) or take another approach; if nothing you can do fixes it, tell the user what blocks and stop.";

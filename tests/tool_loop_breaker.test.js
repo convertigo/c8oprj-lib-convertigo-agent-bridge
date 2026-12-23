@@ -232,8 +232,6 @@ test("an error that says nothing of the call: different calls are no loop, the s
     play(entry, vibeCall("bash", false, "Command failed with exit code 1", { command })));
   ["a", "b", "c", "d", "e"].forEach((name) =>
     play(entry, vibeCall("mcp_Convertigo.requestable_execute", false, "The provided tool call failed", { sequence: name })));
-  ["return 1", "return 2", "return 3", "return 4"].forEach((code) =>
-    play(entry, vibeCall("run_typescript", false, "TypeError: x is not a function", { code })));
   assert.deepEqual(reasons(entry).filter((r) => /^tool_loop/.test(r)), []);
   for (let i = 0; i < 4; i++) {
     play(entry, vibeCall("bash", false, "Command failed with exit code 1", { command: "npm run build" }));
@@ -248,9 +246,12 @@ test("the other runtimes give the arguments too: the call's input, the command, 
   const codex = (args) => sandbox.toolLoopFailureOf({ status: "failed", item: { type: "mcpToolCall", tool: "requestable-execute", status: "failed", arguments: args, error: { message: "The provided tool call failed" } } });
   assert.notEqual(codex({ sequence: "a" }).key, codex({ sequence: "b" }).key);
   assert.equal(codex({ sequence: "a" }).key, codex({ sequence: "a" }).key);
-  // a specific error keeps counting whatever the arguments, until a success of the tool
+  // other arguments with a similar specific error: another call, the same run of similar failures
   const specific = (selector) => sandbox.toolLoopFailureOf({ status: "failed", toolName: "browser_click", input: { selector }, detail: "Timeout 5000ms exceeded" });
-  assert.equal(specific("#a").key, specific("#b").key);
+  assert.notEqual(specific("#a").key, specific("#b").key);
+  assert.equal(specific("#a").looseKey, specific("#b").looseKey);
+  // an error that says nothing of the call has no run of similar failures
+  assert.equal(claude.looseKey, "");
 });
 
 // A shell command that fails is reported as completed by Vibe 3.2.8 ---------------------------------------------------
@@ -283,4 +284,69 @@ test("a command that succeeds resets the failures of the same command only", () 
   play(again, vibeCall("bash: npm run build", true, "", { command: "npm run build" }));
   play(again, build());
   assert.deepEqual(reasons(again).filter((r) => /^tool_loop/.test(r)), [], "the same command's success reset it");
+});
+
+// Other arguments with a similar error: noted at the fourth, stopped at the eighth -------------------------------------
+
+const warnings = (entry) => types(entry, "warning").filter((event) => /^tool_loop/.test(event.data.reason)).map((event) => event.data);
+
+test("an error's numbers: a number written against a name is part of it; times, durations and line numbers are not", () => {
+  const sig = (error) => sandbox.toolLoopSignature(error, true);
+  assert.notEqual(sig("No object named 'client1' in project Shop"), sig("No object named 'client2' in project Shop"));
+  assert.equal(sig("No object named 'step_2'"), "no object named 'step_2'");
+  assert.equal(sig("Timeout 5000ms exceeded at app.js:42:7"), sig("Timeout 30000ms exceeded at app.js:118:3"));
+  assert.equal(sig("failed at 2026-12-23T10:41:07.512Z after 3.5 s"), sig("failed at 2026-12-24T08:02:59Z after 12 s"));
+  assert.equal(sandbox.toolLoopSignature("No object named 'client1'", false), sandbox.toolLoopSignature("No object named 'client2'", false));
+});
+
+test("searching client1 to client5, all missing, with successes of another tool in between: a note at the fourth, no stop", () => {
+  const entry = vibeTurn();
+  for (let i = 1; i <= 5; i++) {
+    play(entry, vibeCall("mcp_Convertigo.databaseobject_search", false, "No object named 'client" + i + "' in project Shop", { name: "client" + i }));
+    play(entry, vibeCall("mcp_Convertigo.project_brief", true));
+    if (i === 4) {
+      play(entry, [answer(7, "cancelled")]);
+    }
+  }
+  assert.deepEqual(warnings(entry).map((w) => [w.reason, w.count, w.variedArguments]), [["tool_loop_noted", 4, true]]);
+  const nudge = types(entry, "turn/nudge").find((event) => event.data.reason === "tool_loop");
+  assert.equal(nudge.data.variedArguments, true);
+  const note = sent(entry).filter((m) => m.method === "session/prompt").pop();
+  assert.match(JSON.stringify(note.params.prompt), /similar error, with other arguments each time/);
+});
+
+test("five different edits failing on one file are noted at the fourth and stopped at the eighth only", () => {
+  const entry = vibeTurn();
+  const edit = (i) => vibeCall("Editing /workspace/Shop/js/app.js", false, "old_string not found in /workspace/Shop/js/app.js; read the file again",
+    { filePath: "/workspace/Shop/js/app.js", oldString: "var step" + i + " = load();" });
+  for (let i = 1; i <= 5; i++) {
+    play(entry, edit(i));
+    if (i === 4) {
+      play(entry, [answer(7, "cancelled")]);
+    }
+  }
+  assert.deepEqual(warnings(entry).map((w) => w.reason), ["tool_loop_noted"]);
+  play(entry, [6, 7].flatMap(edit));
+  assert.deepEqual(warnings(entry).map((w) => w.reason), ["tool_loop_noted"]);
+  play(entry, edit(8));
+  assert.deepEqual(warnings(entry).map((w) => [w.reason, w.count, w.variedArguments]), [["tool_loop_noted", 4, true], ["tool_loop_stopped", 8, true]]);
+});
+
+test("the same arguments and the same error: still noted at the fourth and stopped at the fifth, with no new field", () => {
+  const entry = vibeTurn();
+  const evaluate = () => vibeCall("mcp_playwright.browser_evaluate", false, "SyntaxError: '#card:has(>.x' is not a valid selector",
+    { function: "() => document.querySelector('#card:has(>.x')" });
+  play(entry, [1, 2, 3, 4].flatMap(evaluate));
+  play(entry, [answer(7, "cancelled")]);
+  play(entry, evaluate());
+  assert.deepEqual(warnings(entry).map((w) => [w.reason, w.count, "variedArguments" in w]), [["tool_loop_noted", 4, false], ["tool_loop_stopped", 5, false]]);
+});
+
+test("a loop that changes a detail each time, its error naming it, ends at the eighth", () => {
+  const entry = vibeTurn();
+  const click = (i) => vibeCall("mcp_playwright.browser_click", false, "Timeout 5000ms exceeded waiting for locator('#save" + i + "')", { selector: "#save" + i });
+  play(entry, [1, 2, 3, 4].flatMap(click));
+  play(entry, [answer(7, "cancelled")]);
+  play(entry, [5, 6, 7, 8].flatMap(click));
+  assert.deepEqual(warnings(entry).map((w) => [w.reason, w.count]), [["tool_loop_noted", 4], ["tool_loop_stopped", 8]]);
 });
