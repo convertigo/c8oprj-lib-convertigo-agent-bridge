@@ -518,12 +518,22 @@ marque `failed` comptent pour le shell.
   (`turn/interrupt_requested`, `reason: "tool_loop"`), puis, dans le meme tour de
   l'utilisateur, une note a l'agent (`turn/nudge`, `reason: "tool_loop"`) :
   l'outil, l'erreur, changer l'appel ou dire a l'utilisateur ce qui bloque ;
-- ensuite, le meme appel en echec encore (ou un autre appel qui atteint 4), ou
-  le 8e echec semblable de suite (`variedArguments: true`, `count` 8) : `warning`
+- un travail qui avance n'est pas une boucle, si un autre appel (une
+  modification, une recherche) a reussi depuis le dernier echec : un echec qui
+  annonce moins d'erreurs que tous les precedents (12 tests en echec, puis 9)
+  repart a 1, sans limite ; un echec pas encore vu (une commande dont la sortie
+  donne d'autres nombres, un autre site web) repart a 1 aussi, mais 12 echecs
+  sans meilleur resultat sont une boucle : note au 12e, arret au suivant. Tout le
+  reste compte comme le meme echec. Dates, durees, tailles et numeros de ligne
+  sont ignores, et le port d'une adresse ne fait pas un autre site ;
+- des appels envoyes ensemble comptent une fois : l'agent n'a encore lu aucune
+  reponse ;
+- ensuite, le meme appel en echec encore, ou le 8e echec semblable de suite
+  (`variedArguments: true`, `count` 8) : `warning`
   `tool_loop_stopped` et le tour finit (`turn/end` ou `turn/error` du runtime) ;
   la note du `turn/nudge` porte aussi `variedArguments` dans ce cas ;
-  une note levee par une reussite peut revenir, deux fois par message au plus,
-  puis la boucle suivante arrete le tour ;
+  un autre appel qui atteint 4 recoit d'abord sa propre note ; deux notes par
+  outil et quatre par message au plus, puis la boucle suivante arrete le tour ;
 - un Stop de l'utilisateur entre les deux finit le tour : pas de note.
 
 ### Tour deja en cours (Vibe)

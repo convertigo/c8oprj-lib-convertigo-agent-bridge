@@ -350,3 +350,223 @@ test("a loop that changes a detail each time, its error naming it, ends at the e
   play(entry, [5, 6, 7, 8].flatMap(click));
   assert.deepEqual(warnings(entry).map((w) => [w.reason, w.count]), [["tool_loop_noted", 4], ["tool_loop_stopped", 8]]);
 });
+
+// Work that moves on is no loop, a call repeated in vain still is (issue 9) ----------------------------------------------
+
+function claudeTurn() {
+  const entry = fakeEntry({ provider: "claude", protocol: "claude-stream-json", claudeToolCalls: {} });
+  sandbox.pushEvent(entry, "turn/start", { requestId: 1, provider: "claude" });
+  return entry;
+}
+// one message of the agent with its calls [{name, input, error} | {name, input}], then their results
+function claudeStep(entry, ...calls) {
+  const line = (message) => sandbox.handleClaudeStreamLine(entry, JSON.stringify(message), "stdout");
+  calls.forEach((call) => { call.id = "use-" + (++seq); });
+  line({ type: "assistant", session_id: "s1", message: { role: "assistant", content: calls.map((c) => ({ type: "tool_use", id: c.id, name: c.name, input: c.input })) } });
+  calls.forEach((c) => line({ type: "user", session_id: "s1", message: { role: "user", content: [{ type: "tool_result", tool_use_id: c.id, is_error: !!c.error, content: c.error || "ok" }] } }));
+}
+const loops = (entry) => warnings(entry).map((w) => [w.reason.replace("tool_loop_", ""), w.count, w.tool]);
+const npmTest = (error) => ({ name: "Bash", input: { command: "npm test" }, error });
+const editFile = (file) => ({ name: "Edit", input: { file_path: file, old_string: "a", new_string: "b" } });
+
+test("tests fixed one by one, with an edit between two runs, are no loop", () => {
+  const entry = claudeTurn();
+  for (const left of [12, 9, 7, 4, 2]) {
+    claudeStep(entry, npmTest("Exit code 1\n" + left + " failing tests"));
+    claudeStep(entry, editFile("/p/a" + left + ".js"));
+  }
+  assert.deepEqual(loops(entry), []);
+});
+
+test("the count is read at the end of a long output, past the preview of the event", () => {
+  const entry = claudeTurn();
+  for (const left of [12, 9, 7, 4, 2]) {
+    claudeStep(entry, npmTest("Exit code 1\n> shop@1.0.0 test\n" + "ok - the cart keeps its lines\n".repeat(200) + "tests 40\nfail " + left));
+    claudeStep(entry, editFile("/p/cart.js"));
+  }
+  assert.deepEqual(loops(entry), []);
+  assert.ok(types(entry, "tool/update").every((event) => JSON.stringify(event.data).length < 4000), "the event keeps its preview only");
+});
+
+test("Codex: errors of a build that go down, with a file change between two builds, are no loop", () => {
+  const entry = fakeEntry({ provider: "codex", protocol: "codex-app-server", codexThreadId: "th1", sessionId: "th1", activeTurnId: "turn1",
+    codexAppServerCompletedItems: {}, codexLastTurnParams: { threadId: "th1", input: [] } });
+  sandbox.pushEvent(entry, "turn/start", { requestId: 3, provider: "codex", threadId: "th1" });
+  const item = (it) => ["item/started", "item/completed"].forEach((method) => sandbox.handleCodexAppServerLine(entry,
+    JSON.stringify({ method, params: { threadId: "th1", turnId: "turn1", item: Object.assign({}, it, method === "item/started" ? { status: "inProgress" } : {}) } }), "stdout"));
+  [12, 9, 7, 4, 2].forEach((left, i) => {
+    item({ id: "cmd" + i, type: "commandExecution", command: "npx tsc", status: "failed", exitCode: 1, aggregatedOutput: "Found " + left + " errors in 3 files." });
+    item({ id: "chg" + i, type: "fileChange", status: "completed", changes: [{ path: "src/a.ts", kind: "update", diff: "-a\n+b" }] });
+  });
+  assert.deepEqual(loops(entry), []);
+});
+
+test("edits that change nothing: the same result, durations and line numbers apart, is stopped at the fifth", () => {
+  const entry = claudeTurn();
+  for (let i = 1; i <= 5; i++) {
+    claudeStep(entry, npmTest("Exit code 1\n3 failing tests (" + i * 7 + "ms)\nat cart.js:" + (40 + i) + ":7\n# duration_ms 1" + i + ".52\nTime: " + i + ".2 s"));
+    claudeStep(entry, editFile("/p/cart.js"));
+    assert.equal(loops(entry).length, i < 4 ? 0 : i - 3);
+  }
+  assert.deepEqual(loops(entry), [["noted", 4, "Bash"], ["stopped", 5, "Bash"]]);
+});
+
+test("a count that comes and goes between results already seen is a loop", () => {
+  const entry = claudeTurn();
+  for (const left of [12, 9, 12, 9, 12, 9]) {
+    claudeStep(entry, npmTest("Exit code 1\n" + left + " failing tests"));
+    claudeStep(entry, editFile("/p/cart.js"));
+  }
+  assert.deepEqual(loops(entry), [["noted", 4, "Bash"], ["stopped", 5, "Bash"]]);
+});
+
+test("numbers that change with nothing done between two runs are the same failure", () => {
+  const entry = claudeTurn();
+  [12, 9, 7, 4, 2].forEach((left) => claudeStep(entry, npmTest("Exit code 1\n" + left + " failing tests")));
+  assert.deepEqual(loops(entry), [["noted", 4, "Bash"], ["stopped", 5, "Bash"]]);
+});
+
+test("numbers new each time do not go on for ever: noted at the twelfth, stopped at the thirteenth", () => {
+  const entry = claudeTurn();
+  for (let i = 1; i <= 13; i++) {
+    claudeStep(entry, npmTest("Exit code 1\nworker " + (4100 + i * 13) + " crashed"));
+    claudeStep(entry, editFile("/p/cart.js"));
+  }
+  assert.deepEqual(loops(entry), [["noted", 12, "Bash"], ["stopped", 13, "Bash"]]);
+  assert.match(warnings(entry)[1].message, /got a failure that does not get better from `Bash` 13 times, after 1 note/);
+  assert.doesNotMatch(warnings(entry)[1].message, /same failure|told not to/);
+});
+
+test("as long as fewer tests fail each time there is no limit; twelve runs with nothing better are a loop", () => {
+  const run = (counts) => {
+    const entry = claudeTurn();
+    counts.forEach((left) => {
+      claudeStep(entry, npmTest("Exit code 1\n" + left + " failing tests\nat line " + left));
+      claudeStep(entry, editFile("/p/cart.js"));
+    });
+    return loops(entry);
+  };
+  const down = (from) => Array.from({ length: from }, (_, i) => from - i);
+  assert.deepEqual(run(down(40)), []);
+  assert.deepEqual(run([12, ...down(29).map((i) => 12 + i)]), [["noted", 12, "Bash"], ["stopped", 13, "Bash"]], "other numbers, none better");
+  assert.deepEqual(run([5, ...down(11).map((i) => 20 + i), 4, 3, 2, 1]), [["noted", 12, "Bash"]], "a better result after the note goes on");
+});
+
+test("a tool whose error says fewer failures each time moves on too", () => {
+  const entry = claudeTurn();
+  for (const left of [12, 9, 7, 4, 2]) {
+    claudeStep(entry, { name: "mcp__Convertigo__crud-proof", input: { project: "Shop" }, error: left + " checks failed" });
+    claudeStep(entry, editFile("/p/cart.js"));
+  }
+  assert.deepEqual(loops(entry), []);
+});
+
+test("the note followed: a new result after it goes on, the same result stops the turn", () => {
+  const start = () => {
+    const entry = claudeTurn();
+    for (let i = 0; i < 4; i++) {
+      claudeStep(entry, npmTest("Exit code 1\n3 failing tests"));
+      claudeStep(entry, editFile("/p/cart.js"));
+    }
+    assert.deepEqual(loops(entry), [["noted", 4, "Bash"]]);
+    return entry;
+  };
+  const better = start();
+  claudeStep(better, npmTest("Exit code 1\n1 failing tests"));
+  assert.equal(loops(better).length, 1);
+  const same = start();
+  claudeStep(same, npmTest("Exit code 1\n3 failing tests"));
+  assert.deepEqual(loops(same).pop(), ["stopped", 5, "Bash"]);
+});
+
+test("a note on a tool leaves the next tool its own note, and still holds for the first one", () => {
+  const entry = claudeTurn();
+  const click = () => claudeStep(entry, { name: "mcp__playwright__browser_click", input: { ref: "r" }, error: "Element is not visible" });
+  const select = () => claudeStep(entry, { name: "mcp__Convertigo__sql-select", input: { sql: "SELECT 1" }, error: "could not connect to the database" });
+  [1, 2, 3, 4].forEach(click);
+  for (let i = 0; i < 30; i++) {
+    claudeStep(entry, editFile("/p/a" + i + ".js"));
+  }
+  [1, 2, 3, 4].forEach(select);
+  assert.deepEqual(loops(entry), [["noted", 4, "mcp__playwright__browser_click"], ["noted", 4, "mcp__Convertigo__sql-select"]]);
+  assert.doesNotMatch(warnings(entry)[1].message, /after it was told not to/);
+  click();
+  assert.deepEqual(loops(entry)[2], ["stopped", 5, "mcp__playwright__browser_click"]);
+  assert.match(warnings(entry)[2].message, /after it was told not to/);
+});
+
+test("four notes in a turn at most: the fifth call that loops stops it, and the message says why", () => {
+  const entry = claudeTurn();
+  ["a", "b", "c", "d", "e"].forEach((tool) => {
+    for (let i = 0; i < 4; i++) {
+      claudeStep(entry, { name: "mcp__lab__" + tool, input: { x: 1 }, error: "broken " + tool });
+    }
+  });
+  assert.deepEqual(loops(entry).map((l) => l[0]), ["noted", "noted", "noted", "noted", "stopped"]);
+  assert.match(warnings(entry)[4].message, /the same failure from `mcp__lab__e` 4 times, after 4 notes in this turn/);
+});
+
+test("calls sent together count once: the agent has read no answer yet", () => {
+  const entry = claudeTurn();
+  const reads = () => [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ name: "Read", input: { file_path: "/p/opt" + i + ".json" }, error: "File does not exist." }));
+  claudeStep(entry, ...reads());
+  assert.deepEqual(loops(entry), []);
+  claudeStep(entry, ...reads());
+  claudeStep(entry, ...reads());
+  assert.deepEqual(loops(entry), []);
+  claudeStep(entry, ...reads());
+  assert.deepEqual(loops(entry), [["noted", 4, "Read"]], "the same group four times is a loop");
+});
+
+test("eight sites that refuse, with searches in between, are no loop; one site asked again and again is", () => {
+  const fetchPage = (url) => ({ name: "WebFetch", input: { url }, error: "Request failed with status code 403" });
+  const sites = claudeTurn();
+  ["a.com", "b.org", "c.net", "d.io", "e.fr", "f.eu", "g.dev", "h.app"].forEach((host) => {
+    claudeStep(sites, fetchPage("https://" + host + "/doc"));
+    claudeStep(sites, { name: "WebSearch", input: { query: host } });
+  });
+  assert.deepEqual(loops(sites), []);
+  // nothing succeeded in between: the network is down, whatever the site or the port
+  const down = claudeTurn();
+  const ports = claudeTurn();
+  for (let i = 1; i <= 8; i++) {
+    claudeStep(down, { name: "WebFetch", input: { url: "https://site" + i + ".com/doc" }, error: "getaddrinfo EAI_AGAIN" });
+    claudeStep(ports, { name: "mcp__playwright__browser_navigate", input: { url: "http://localhost:" + (3000 + i) }, error: "net::ERR_CONNECTION_REFUSED" });
+    claudeStep(ports, { name: "Read", input: { file_path: "/p/x" } });
+  }
+  assert.deepEqual(loops(down), [["noted", 4, "WebFetch"], ["stopped", 8, "WebFetch"]]);
+  assert.deepEqual(loops(ports).map((l) => l.slice(0, 2)), [["noted", 4], ["stopped", 8]], "another port of a host is no other site");
+  const many = claudeTurn();
+  for (let i = 1; i <= 13; i++) {
+    claudeStep(many, fetchPage("https://site" + i + ".com/doc"));
+    claudeStep(many, { name: "WebSearch", input: { query: "q" + i } });
+  }
+  assert.deepEqual(loops(many), [["noted", 12, "WebFetch"], ["stopped", 13, "WebFetch"]]);
+  const one = claudeTurn();
+  for (let i = 1; i <= 8; i++) {
+    claudeStep(one, fetchPage("https://a.com/page" + i));
+  }
+  assert.deepEqual(loops(one), [["noted", 4, "WebFetch"], ["stopped", 8, "WebFetch"]]);
+});
+
+test("the numbers that say where a command stands: not its dates, durations, sizes and line numbers", () => {
+  const numbers = (text) => sandbox.toolLoopNumbers(sandbox.toolLoopOutputEnd(text));
+  assert.equal(numbers("Tests: 3 failed, 40 passed, 43 total\nTime: 4.215 s, 12 MB"), "3 40 43");
+  assert.equal(numbers("3 failed in 12.59ms at 10:41:07 on 2026-12-24, src/a.ts:12:7, line 88, pid 4312, # duration_ms 5.1"), "3");
+  assert.equal(numbers("b 2 a 10"), numbers("a 10 b 2"), "whatever the order");
+  const left = (text) => sandbox.toolLoopLeft(sandbox.toolLoopOutputEnd(text));
+  assert.deepEqual(["Tests: 2 failed, 5 total", "Found 12 errors in 3 files.", "Tests run: 9, Failures: 2, Errors: 1", "# pass 7\n# fail 4", "1 failed\n  3 passed (5.6s)",
+    "at line 40\nerror: x", "app.js:12:5 error TS2322", "expected 2 to equal 3"].map(left), [2, 12, 3, 4, 1, -1, -1, -1]);
+});
+
+test("a huge output costs neither time nor memory", () => {
+  const entry = claudeTurn();
+  const digits = "1".repeat(200000);
+  const start = Date.now();
+  for (let i = 0; i < 200; i++) {
+    claudeStep(entry, { name: "Bash", input: { command: "cmd" + i }, error: "Exit code 1\n" + digits + " " + Array.from({ length: 4000 }, (_, k) => (k * 31 + i) % 99999).join(" ") });
+    claudeStep(entry, editFile("/p/a" + i + ".js"));
+  }
+  assert.ok(Date.now() - start < 20000);
+  assert.ok(JSON.stringify(entry.toolLoop).length < 200 * 1000, "a short print of each result is kept, not its numbers");
+});
