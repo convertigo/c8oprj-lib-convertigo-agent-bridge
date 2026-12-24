@@ -3329,6 +3329,8 @@
         claudeRecordManagedSkillReads(entry, known.skillSlugs);
       }
       var resultDiffs = failed ? [] : claudeResultDiffs(message.tool_use_result);
+      // for the loop guard only: the count of a test run is at the end of its output, past the preview
+      entry.toolLoopOutput = failed ? block.content : null;
       pushEvent(entry, "tool/update", {
         title: known ? known.title : "tool",
         toolName: known ? known.name : "",
@@ -3339,6 +3341,7 @@
         diffs: resultDiffs.length ? resultDiffs : (known && known.diffs && !failed ? known.diffs : undefined),
         provider: "claude"
       });
+      entry.toolLoopOutput = null;
     }
   }
 
