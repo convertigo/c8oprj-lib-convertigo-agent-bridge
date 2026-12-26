@@ -26,21 +26,101 @@ test('loopback bypass survives replaced exclusions, disabled proxy and DIRECT', 
   }
 });
 
-test('an older engine requires the proxy update before starting a PAC child process', () => {
-  const s = scope();
+// Studio 8.4.4 to 8.4.7: ProxyManager.getPacInfos, no ProcessUtils.configureProxyEnvironment
+function olderEngine(pac, method = 'anonymous') {
+  const s = scope(), asked = [];
+  s.engineProcessProxyAvailable = () => false;
+  s.Packages = {
+    java: { net: { URI: function (url) { const u = new URL(url); this.getHost = () => u.hostname; this.getPort = () => Number(u.port); } },
+      util: { Base64: { getEncoder: () => ({ encodeToString: b => Buffer.from(b).toString('base64') }) } },
+      lang: { String: function (text) { this.getBytes = () => String(text); } } },
+    org: { apache: { http: { HttpHost: function (host, port) { this.host = host; this.port = port; } } } }
+  };
+  s.StandardCharsets = {};
   s.Engine = { theApp: { proxyManager: {
-    isEnabled: () => true, proxyMode: 'auto', proxyMethod: 'anonymous',
-    getProxyUser: () => '', getProxyPassword: () => '', getBypassDomains: () => [],
-    getPacInfos: () => { throw new Error('malformed PAC response'); }
+    isEnabled: () => true, proxyMode: 'auto', proxyMethod: method,
+    getProxyServer: () => 'unused.example', getProxyPort: () => 1,
+    getProxyUser: () => 'user', getProxyPassword: () => 'p@ss', getBypassDomains: () => ['intranet.example'],
+    getPacInfos(url, host) { asked.push([url, host]); return pac(url, host); }
   } } };
-  assert.throws(() => s.applyEngineProxyEnvironment({ put() { assert.fail('no environment on PAC failure'); } }, 'https://pypi.org'), /PAC proxy support.*updated Convertigo engine/);
+  return { s, asked };
+}
+const pacProxy = () => ({ getServer: () => 'proxy.example', getPort: () => 3128 });
+function childEnvironment(s, target) {
+  const values = {};
+  s.applyEngineProxyEnvironment({ put(k, v) { values[k] = v; } }, target);
+  return values;
+}
+
+test('an older engine gives a child process the PAC route of its target', () => {
+  let { s, asked } = olderEngine(pacProxy);
+  let env = childEnvironment(s, 'https://api.mistral.ai');
+  assert.deepEqual(asked, [['https://api.mistral.ai', 'api.mistral.ai']]);
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'npm_config_https_proxy', 'PIP_PROXY']) assert.equal(env[key], 'http://proxy.example:3128');
+  for (const host of ['intranet.example', 'localhost', '127.0.0.1', '::1']) assert.ok(env.NO_PROXY.split(',').includes(host));
+
+  ({ s } = olderEngine(pacProxy, 'basic'));
+  assert.equal(childEnvironment(s, 'https://pypi.org').HTTPS_PROXY, 'http://user:p%40ss@proxy.example:3128');
+
+  // DIRECT, and a local command without a target
+  ({ s } = olderEngine(() => null));
+  assert.equal(childEnvironment(s, 'https://pypi.org').HTTPS_PROXY, undefined);
+  ({ s, asked } = olderEngine(pacProxy));
+  env = childEnvironment(s, '');
+  assert.equal(env.HTTPS_PROXY, undefined);
+  assert.ok(env.NO_PROXY.includes('localhost'));
+  assert.equal(asked.length, 0);
+});
+
+test('an older engine gives an HTTP request the PAC route of its URL', () => {
+  const send = method => {
+    const { s } = olderEngine(pacProxy, method), headers = {};
+    let proxy = null;
+    s.configureHttpRequestProxy({ setHeader(k, v) { headers[k] = v; } }, { setProxy(p) { proxy = p; } }, 'https://models.example/v1/models');
+    return { proxy, headers };
+  };
+  const anonymous = send('anonymous');
+  assert.deepEqual([anonymous.proxy.host, anonymous.proxy.port], ['proxy.example', 3128]);
+  assert.deepEqual(anonymous.headers, {});
+  assert.equal(send('basic').headers['Proxy-Authorization'], 'Basic ' + Buffer.from('user:p@ss').toString('base64'));
+});
+
+test('an older engine refuses a PAC-selected NTLM proxy, which it cannot give credentials to', () => {
+  let { s } = olderEngine(pacProxy, 'ntlm');
+  const refusal = /PAC proxy support with NTLM.*8\.4\.8 or later/;
+  assert.throws(() => s.applyEngineProxyEnvironment({ put() { assert.fail('no environment'); } }, 'https://pypi.org'), refusal);
+  assert.throws(() => s.configureHttpRequestProxy({ setHeader() {} }, { setProxy() { assert.fail('no proxy'); } }, 'https://models.example/v1/models'), refusal);
+  // no proxy to authenticate to: DIRECT, or a local command
+  assert.equal(childEnvironment(s, '').HTTPS_PROXY, undefined);
+  ({ s } = olderEngine(() => null, 'ntlm'));
+  assert.equal(childEnvironment(s, 'https://pypi.org').HTTPS_PROXY, undefined);
+});
+
+test('the PAC is asked for the address the agent really calls', () => {
+  // an internal gateway reached directly, everything else through the proxy
+  const { s, asked } = olderEngine((_url, host) => (host === 'gateway.example' ? null : pacProxy()));
+  s.configuredGatewayUrl = () => '';
+  const route = options => childEnvironment(s, s.agentProxyTargetUrl('vibe', {}, options)).HTTPS_PROXY;
+  assert.equal(route({ vibeProfile: 'convertigo', llmGatewayUrl: 'https://gateway.example/v1/' }), undefined);
+  assert.equal(route({ vibeProfile: 'convertigo' }), 'http://proxy.example:3128');
+  assert.equal(route({ vibeProfile: 'mistral' }), 'http://proxy.example:3128');
+  assert.equal(route(undefined), 'http://proxy.example:3128');
+  s.configuredGatewayUrl = () => 'https://gateway.example/v1';
+  assert.equal(route({ provider: 'convertigo' }), undefined, 'the gateway of the global symbol');
+  assert.deepEqual(asked.map(a => a[1]), ['gateway.example', 'llm.convertigo.com', 'api.mistral.ai', 'api.mistral.ai', 'gateway.example']);
+  assert.match(fs.readFileSync('js/agent_bridge_common.js', 'utf8'), /applyEngineProxyEnvironment\(pb\.environment\(\), agentProxyTargetUrl\(entry\.provider, env, entry\.startOptions\)\)/);
+});
+
+test('an older engine starts no child process when the PAC cannot be resolved', () => {
+  const { s } = olderEngine(() => { throw new Error('For input string: "3128; DIRECT"'); });
+  assert.throws(() => s.applyEngineProxyEnvironment({ put() { assert.fail('no environment on PAC failure'); } }, 'https://pypi.org'), /proxy settings \(auto\).*several choices.*8\.4\.8/);
   let started = false;
   s.File = { createTempFile: () => ({ delete() {} }) };
   s.ProcessBuilder = function () { return { environment: () => ({}), start() { started = true; } }; };
   s.toJavaList = a => a;
   const result = s.runCommandCaptured(['python', '-m', 'pip'], { proxyTargetUrl: 'https://pypi.org' });
   assert.equal(result.ok, false);
-  assert.match(result.error, /PAC proxy support.*updated Convertigo engine/);
+  assert.match(result.error, /proxy settings \(auto\)/);
   assert.equal(started, false);
 });
 

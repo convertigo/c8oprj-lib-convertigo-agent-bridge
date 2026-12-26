@@ -4427,9 +4427,6 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
         settings.enabled = true;
         return settings;
       }
-      if (settings.mode === "auto") {
-        throw new Error("PAC proxy support for agents requires an updated Convertigo engine.");
-      }
       settings.user = String(manager.getProxyUser() || "");
       settings.password = String(manager.getProxyPassword() || "");
       var bypass = manager.getBypassDomains();
@@ -4444,16 +4441,31 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
       if (settings.mode === "manual") {
         settings.host = String(manager.getProxyServer() || "");
         settings.port = Number(manager.getProxyPort() || 0);
+      } else if (settings.mode === "auto") {
+        // This engine has no relay to evaluate the PAC per destination: the route of the process's main target is used.
+        var target = trim(targetUrl);
+        if (!target.length) {
+          return settings;
+        }
+        var pac = manager.getPacInfos(target, String(new Packages.java.net.URI(target).getHost()));
+        if (pac === null) {
+          settings.direct = true;
+          return settings;
+        }
+        settings.host = String(pac.getServer() || "");
+        settings.port = Number(pac.getPort() || 0);
       }
       settings.enabled = settings.host.length > 0 && settings.port > 0;
       if (settings.enabled && settings.method === "ntlm" && settings.mode === "manual") {
         settings.localProxyUrl = String(Packages.com.twinsoft.convertigo.engine.proxy.ntlm.NtlmConnectProxyBridge.getLocalProxyUrl());
       }
     } catch (_engineProxySettingsError) {
-      if (settings.mode === "auto" && !engineProcessProxyAvailable()) {
-        throw new Error("PAC proxy support for agents requires an updated Convertigo engine. Update the engine before installing or starting the runtime.");
-      }
-      throw new Error("Unable to resolve the Convertigo engine proxy settings (" + settings.mode + "). Check the proxy configuration and PAC script before starting the agent.");
+      throw new Error("Unable to resolve the Convertigo engine proxy settings (" + settings.mode + "). Check the proxy configuration and PAC script before starting the agent."
+        + (settings.mode === "auto" ? " A PAC script that answers several choices (PROXY host:port; DIRECT) needs Convertigo 8.4.8 or later." : ""));
+    }
+    if (settings.enabled && settings.mode === "auto" && settings.method === "ntlm") {
+      // Its NTLM bridge follows the manual proxy only: the agent would start without the credentials the proxy asks for.
+      throw new Error("PAC proxy support with NTLM for agents requires an updated Convertigo engine (8.4.8 or later). Update the engine before installing or starting the runtime.");
     }
     return settings;
   }
@@ -4502,13 +4514,17 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     return settings;
   }
 
-  function agentProxyTargetUrl(provider, env) {
+  // The address the agent's model calls go to. options: those of a Vibe session, whose Convertigo mode calls the gateway.
+  function agentProxyTargetUrl(provider, env, options) {
     env = env || {};
     var normalized = normalizeProvider(provider);
     if (normalized === "codex") {
       return trim(env.OPENAI_BASE_URL || env.CODEX_API_BASE_URL) || "https://api.openai.com";
     }
     if (normalized === "vibe") {
+      if (isConvertigoGatewayProfile(options)) {
+        return convertigoGatewayUrl(options);
+      }
       return trim(env.MISTRAL_BASE_URL || env.MISTRAL_API_URL) || "https://api.mistral.ai";
     }
     if (normalized === "claude") {
@@ -20092,7 +20108,7 @@ if (typeof C8O.tigoStopConversationSubagents !== "function") {
     pb.directory(new File(entry.workDir || entry.cwd));
     (entry.unsetEnv || []).forEach(function (name) { pb.environment().remove(String(name)); });
     envObjectToMap(pb.environment(), env);
-    applyEngineProxyEnvironment(pb.environment(), agentProxyTargetUrl(entry.provider, env));
+    applyEngineProxyEnvironment(pb.environment(), agentProxyTargetUrl(entry.provider, env, entry.startOptions));
     entry.process = pb.start();
     startupMark("process/spawn");
     entry.writer = new BufferedWriter(new OutputStreamWriter(entry.process.getOutputStream(), StandardCharsets.UTF_8));
