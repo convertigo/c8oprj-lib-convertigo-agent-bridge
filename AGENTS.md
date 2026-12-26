@@ -98,10 +98,16 @@ same context.
   that same relay; never start another relay in this library.
 - With that engine API, HTTP requests use `Engine.theApp.httpClient4` without a
   library-selected proxy or proxy authorization header. Older engines retain
-  the manual configuration path; PAC requires the updated engine explicitly,
-  rather than starting a subprocess with a route sampled from one destination.
+  the manual configuration path and, in PAC mode (Studio 8.4.4 to 8.4.7), ask
+  `ProxyManager.getPacInfos` for the route of the address the agent's model
+  calls go to (the gateway in Convertigo mode): one route for the whole
+  process, none for a command without a target. These engines answer "direct"
+  when the PAC script fails (their log has the error). They cannot read an
+  answer with several choices (`PROXY host:3128; DIRECT`), nor give a child
+  process a PAC-selected NTLM proxy: both are refused before anything starts.
+  Advise Studio 8.4.8 or later behind a PAC.
 - Always retain loopback hosts in child `NO_PROXY`, even with the engine proxy
-  disabled. Failed PAC resolution must stop before spawning a network process.
+  disabled. An error of the PAC resolution must stop before spawning a network process.
   Gateway model discovery uses the engine HTTP client and the same proxy helper.
 - The managed Vibe runtime is the 3.2 line from 3.2.2: installs ask pip for
   `mistral-vibe>=3.2.2,<3.3` (MANAGED_VIBE_LINE, MANAGED_VIBE_MINIMUM); generated configs
